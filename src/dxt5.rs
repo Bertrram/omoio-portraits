@@ -2,8 +2,12 @@
 //! and a 3-bit choice per pixel) then eight of colour (two RGB565 ends and a
 //! 2-bit choice per pixel). The format is the same on every platform, with
 //! its numbers little-endian.
+//!
+//! DXT1 (BC1) is the eight bytes of colour alone. When the first end is not
+//! the larger number the third colour lies half way and the fourth is clear.
 
-const BLOCK_BYTES: usize = 16;
+pub const BLOCK_BYTES: usize = 16;
+pub const DXT1_BLOCK_BYTES: usize = 8;
 
 fn expand(value: u16, bits: u32) -> u32 {
     let max = (1u32 << bits) - 1;
@@ -57,9 +61,46 @@ pub fn decode(blocks: &[u8], width: usize, height: usize) -> Vec<u8> {
     pixels
 }
 
+/// DXT1 blocks, in rows of blocks, as RGBA pixels in rows.
+pub fn decode_dxt1(blocks: &[u8], width: usize, height: usize) -> Vec<u8> {
+    let mut pixels = vec![0; width * height * 4];
+    let blocks_wide = width / 4;
+    for (index, block) in blocks.chunks_exact(DXT1_BLOCK_BYTES).take(blocks_wide * (height / 4)).enumerate() {
+        let (left, top) = (index % blocks_wide * 4, index / blocks_wide * 4);
+        let (first, second) = (u16::from_le_bytes([block[0], block[1]]), u16::from_le_bytes([block[2], block[3]]));
+        let (c0, c1) = (rgb565(first), rgb565(second));
+        let mix = |a: u32, b: u32| {
+            let [red, green, blue] = [0, 1, 2].map(|c| ((a * c0[c] + b * c1[c]) / (a + b)) as u8);
+            [red, green, blue, 255]
+        };
+        let colours = if first > second {
+            [mix(1, 0), mix(0, 1), mix(2, 1), mix(1, 2)]
+        } else {
+            [mix(1, 0), mix(0, 1), mix(1, 1), [0; 4]]
+        };
+        let choices = u32::from_le_bytes([block[4], block[5], block[6], block[7]]);
+        for pixel in 0..16 {
+            let at = ((top + pixel / 4) * width + left + pixel % 4) * 4;
+            pixels[at..at + 4].copy_from_slice(&colours[(choices >> (2 * pixel) & 3) as usize]);
+        }
+    }
+    pixels
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dxt1_block_blends_its_ends_or_has_a_clear_colour() {
+        let (white, black) = (0xffffu16.to_le_bytes(), 0u16.to_le_bytes());
+        // Choices 0, 1, 2 and 3 for the first four pixels.
+        let block = |first: [u8; 2], second: [u8; 2]| [first[0], first[1], second[0], second[1], 0b1110_0100, 0, 0, 0];
+        let solid = decode_dxt1(&block(white, black), 4, 4);
+        assert_eq!(solid[..16], [255, 255, 255, 255, 0, 0, 0, 255, 170, 170, 170, 255, 85, 85, 85, 255]);
+        let clear = decode_dxt1(&block(black, white), 4, 4);
+        assert_eq!(clear[..16], [0, 0, 0, 255, 255, 255, 255, 255, 127, 127, 127, 255, 0, 0, 0, 0]);
+    }
 
     #[test]
     fn a_solid_block_is_one_colour() {

@@ -25,8 +25,11 @@
 //!
 //! Skylanders Trap Team (.arc and .bld) writes version 11 with its header
 //! little-endian: the descriptor's offset moves to its first word and the
-//! names' offset to 0x28. Every picture in it is stored whole; its packed
-//! files use another scheme, which nothing here needs.
+//! names' offset to 0x28. Every picture in it is stored whole. Its other
+//! files are packed with LZMA in chunks as Giants' are, and the three chunk
+//! tables say where each starts, their lengths at 0x1C as in version 10 but
+//! little-endian like the rest of it. Checked against every character's
+//! archive of the PS3 game, 22 December 2026.
 //!
 //! Skylanders Giants on the PS3 (.arc and .bld) writes version 8, also
 //! little-endian, with the names' offset at 0x1C, the checksums from 0x34
@@ -94,9 +97,10 @@ pub struct Pak<'a> {
     /// Where the 32-bit, 16-bit and 8-bit chunk tables start, in the
     /// versions that have them.
     tables: Option<[usize; 3]>,
-    /// Version 4's tables are little-endian and its chunks' lengths
-    /// big-endian, the other way round from the later versions.
-    wii: bool,
+    /// Whether the chunk tables are little-endian, as versions 4 and Trap
+    /// Team's 11 have them, and whether each chunk's length is, as every
+    /// version but 4 has it.
+    little: (bool, bool),
     pub files: Vec<PakFile>,
 }
 
@@ -139,6 +143,7 @@ type Word = fn(&[u8], usize) -> Option<usize>;
 /// end, after the files.
 pub struct Head {
     version: u32,
+    little: bool,
     word: Word,
     descriptors: usize,
     descriptor: usize,
@@ -184,16 +189,17 @@ impl Head {
         let (word, names_at, checksums, descriptor, fields, chunked): (Word, usize, usize, usize, [usize; 3], Option<usize>) =
             match version(bytes) {
                 Some((SWAP_FORCE | SUPERCHARGERS, false)) => (be32, 0x2c, DESCRIPTORS, 16, [4, 8, 12], Some(TABLES)),
-                Some((TRAP_TEAM, true)) => (le32, 0x28, DESCRIPTORS, 16, [0, 8, 12], None),
+                Some((TRAP_TEAM, true)) => (le32, 0x28, DESCRIPTORS, 16, [0, 8, 12], Some(TABLES)),
                 Some((GIANTS, true)) => (le32, 0x1c, GIANTS_DESCRIPTORS, 12, [0, 4, 8], None),
                 Some((SPYROS_ADVENTURE_WII, true)) => (le32, 0x18, WII_DESCRIPTORS, 12, [0, 4, 8], Some(WII_TABLES)),
                 _ => return Err(not_known()),
             };
         let at = |offset: usize| word(bytes, offset).ok_or_else(not_known);
         let count = at(0x0c)?;
-        let version = version(bytes).map_or(0, |(version, _)| version);
+        let (version, little) = version(bytes).unwrap_or_default();
         Ok(Head {
             version,
+            little,
             word,
             // Each file has a four-byte checksum before the descriptors start.
             descriptors: checksums + count * 4,
@@ -247,7 +253,8 @@ pub fn open(bytes: &[u8]) -> Result<Pak<'_>, String> {
         let start = head.length();
         [start, start + large * 4, start + large * 4 + medium * 2]
     });
-    Ok(Pak { bytes, align: head.align, tables, wii: head.version == SPYROS_ADVENTURE_WII, files })
+    let wii = head.version == SPYROS_ADVENTURE_WII;
+    Ok(Pak { bytes, align: head.align, tables, little: (wii || head.version == TRAP_TEAM && head.little, !wii), files })
 }
 
 impl PakFile {
@@ -293,8 +300,7 @@ impl Pak<'_> {
     /// and whether it is packed.
     fn read_by_tables(&self, file: &PakFile, [large, medium, small]: [usize; 3], unpack: Unpack) -> Result<Vec<u8>, String> {
         let first = (file.mode & BLOCK_INDEX) as usize;
-        // Version 4 keeps its tables little-endian and its chunks' lengths
-        // big-endian, the later versions the other way round.
+        let (tables_little, lengths_little) = self.little;
         let half = |at: usize, little: bool| {
             let b = self.bytes.get(at..at + 2)?;
             Some(if little { u16::from_le_bytes([b[0], b[1]]) } else { u16::from_be_bytes([b[0], b[1]]) })
@@ -305,10 +311,10 @@ impl Pak<'_> {
                 let number = *self.bytes.get(small + at)?;
                 Some((number & 0x80 != 0, usize::from(number & 0x7f)))
             } else if file.size <= MEDIUM_SECTORS * self.align {
-                let number = half(medium + at * 2, self.wii)?;
+                let number = half(medium + at * 2, tables_little)?;
                 Some((number & 0x8000 != 0, usize::from(number & 0x7fff)))
             } else {
-                let number = if self.wii { le32(self.bytes, large + at * 4)? } else { be32(self.bytes, large + at * 4)? };
+                let number = if tables_little { le32(self.bytes, large + at * 4)? } else { be32(self.bytes, large + at * 4)? };
                 Some((number & 0x8000_0000 != 0, number & 0x7fff_ffff))
             }
         };
@@ -318,7 +324,7 @@ impl Pak<'_> {
             let at = file.offset + sector * self.align;
             let size = (file.size - out.len()).min(CHUNK);
             let bytes = if packed {
-                let length = half(at, !self.wii).map(usize::from);
+                let length = half(at, lengths_little).map(usize::from);
                 length.and_then(|length| unpack(self.bytes.get(at + 2..)?, length, size)).map(|(bytes, _)| bytes)
             } else {
                 self.bytes.get(at..at + size).map(<[u8]>::to_vec)
@@ -555,6 +561,35 @@ pub(crate) mod tests {
             out[at + 12..at + 16].copy_from_slice(&u32::MAX.to_le_bytes());
         }
         out
+    }
+
+    #[test]
+    fn a_trap_team_archive_unpacks_its_lzma_chunks() {
+        // Two chunks that shrink, then one that doesn't, where the 8-bit
+        // table says each starts, and where the file ends.
+        let plain = [vec![7; CHUNK * 2], noise(CHUNK / 2)].concat();
+        let mut bytes = build_trap_team(&[("level.bld", &[0; 0x800 * 10])]);
+        let mut options = LzmaOptions::with_preset(6);
+        options.dict_size = CHUNK as u32;
+        let mut writer = LzmaWriter::new_no_header(Vec::new(), &options, false).unwrap();
+        writer.write_all(&plain[..CHUNK]).unwrap();
+        let stream = writer.finish().unwrap();
+        let chunk = [&(stream.len() as u16).to_le_bytes()[..], &LZMA_SETTINGS, &stream].concat();
+        for (sector, part) in [(0, &chunk[..]), (1, &chunk), (2, &plain[CHUNK * 2..])] {
+            let at = 0x800 * (1 + sector);
+            bytes[at..at + part.len()].copy_from_slice(part);
+        }
+        let descriptor = DESCRIPTORS + 4;
+        bytes[descriptor + 8..descriptor + 12].copy_from_slice(&(plain.len() as u32).to_le_bytes());
+        bytes[descriptor + 12..descriptor + 16].copy_from_slice(&0x2000_0001u32.to_le_bytes());
+        // One number in the 16-bit table before the 8-bit one, and one of
+        // another file's before this one's.
+        bytes[0x20..0x24].copy_from_slice(&1u32.to_le_bytes());
+        bytes[0x24..0x28].copy_from_slice(&5u32.to_le_bytes());
+        bytes[descriptor + 16..descriptor + 23].copy_from_slice(&[0, 0, 0, 0x80, 0x81, 2, 10]);
+        let pak = open(&bytes).unwrap();
+        assert_eq!(pak.files[0].packing(), "lzma");
+        assert!(pak.read(&pak.files[0]).unwrap() == plain);
     }
 
     /// A Giants archive laid out as the game's are, with `packed` packed in

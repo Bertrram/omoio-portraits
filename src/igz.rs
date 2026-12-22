@@ -53,6 +53,12 @@
 //! from the game's files, 7 October 2026, with the pool names, the TMET and
 //! TSTR tables and an RVTB that sums to the ImageObject section's start in
 //! every picture of the game.
+//!
+//! `Objects::scripts` reads the scripts of the older games the same way, a
+//! character's `level.bld` or one of its language files: versions 5 and 6
+//! with their numbered tables and pointers as above, and Trap Team's version
+//! 8 with version 9's tables, but each object's start a further four on.
+//! The fields used are at the same places in all of them (see `upgrades`).
 
 const MAGIC: u32 = 0x4947_5a01;
 const SPYROS_ADVENTURE_WII: u32 = 5;
@@ -75,7 +81,8 @@ const TYPES: u32 = u32::from_le_bytes(*b"TMET");
 const OUTSIDE_NAMES: u32 = u32::from_le_bytes(*b"EXNM");
 const OBJECT_STARTS: u32 = u32::from_le_bytes(*b"RVTB");
 const POINTER_SECTION: u32 = 27;
-const POINTER_OFFSET: u32 = (1 << POINTER_SECTION) - 1;
+/// The same for versions 5 and 6.
+const NUMBERED_POINTER_SECTION: u32 = 24;
 const HANDLE: u32 = 0x8000_0000;
 const PICTURE_NAME: usize = 0x08;
 const PICTURE_SIZE: usize = 0x30;
@@ -192,9 +199,12 @@ pub fn read(bytes: &[u8]) -> Option<Picture> {
     })
 }
 
-/// A file of version 9 as the objects it holds.
+/// A file of version 9, or a script of an older one, as the objects it
+/// holds.
 pub struct Objects<'a> {
     bytes: &'a [u8],
+    /// The bit a pointer's section starts at; the offset is in those below.
+    section_bit: u32,
     /// Each section after the fixups: where it starts and how long it is.
     sections: Vec<(usize, usize)>,
     kinds: Vec<String>,
@@ -221,6 +231,63 @@ impl<'a> Objects<'a> {
     /// still fits that layout, and says so wherever it does.
     pub fn read_as_version_9(bytes: &'a [u8]) -> Option<Self> {
         version(bytes)?;
+        Self::named_tables(bytes, 0)
+    }
+
+    /// One of the scripts of Spyro's Adventure on the Wii, Giants or Trap
+    /// Team.
+    pub fn scripts(bytes: &'a [u8]) -> Option<Self> {
+        match version(bytes)? {
+            SPYROS_ADVENTURE_WII | GIANTS => Self::numbered_tables(bytes),
+            TRAP_TEAM => Self::named_tables(bytes, 4),
+            _ => None,
+        }
+    }
+
+    /// A file of version 5 or 6 (see `screen` for its tables).
+    fn numbered_tables(bytes: &'a [u8]) -> Option<Self> {
+        let mut sections = Vec::new();
+        let mut at = GIANTS_SECTIONS;
+        while be32(bytes, at)? != 0 {
+            sections.push((be32(bytes, at)? as usize, be32(bytes, at + 4)? as usize));
+            at += 16;
+        }
+        let (&(tables, _), data) = sections.split_first()?;
+        let mut objects = Objects {
+            bytes,
+            section_bit: NUMBERED_POINTER_SECTION,
+            sections: data.to_vec(),
+            kinds: Vec::new(),
+            strings: Vec::new(),
+            outside: Vec::new(),
+            format: None,
+            starts: Vec::new(),
+        };
+        let mut at = tables + be32(bytes, tables + 0x14)? as usize;
+        let mut starts = Vec::new();
+        for _ in 0..be32(bytes, tables + 0x10)? {
+            let (count, length, start) = (be32(bytes, at + 12)? as usize, be32(bytes, at + 16)? as usize, be32(bytes, at + 20)? as usize);
+            let body = bytes.get(at + start..at + length)?;
+            match be32(bytes, at)? {
+                KINDS => {
+                    let names = body.split(|&b| b == 0).take(count);
+                    objects.kinds = names.map(|name| String::from_utf8_lossy(name).into_owned()).collect();
+                }
+                OBJECTS => starts = object_starts(body, count)?,
+                _ => {}
+            }
+            at += length;
+        }
+        for start in starts {
+            let start = objects.at(u32::try_from(start).ok()?)?;
+            objects.starts.push(start);
+        }
+        Some(objects)
+    }
+
+    /// A file of version 8 or 9, whose tables have names. Each object starts
+    /// its number of fours, and `more` bytes, on from the one before.
+    fn named_tables(bytes: &'a [u8], more: u32) -> Option<Self> {
         let mut sections = Vec::new();
         let mut at = SECTIONS;
         while be32(bytes, at)? != 0 {
@@ -230,6 +297,7 @@ impl<'a> Objects<'a> {
         let (&(fixups, _), data) = sections.split_first()?;
         let mut objects = Objects {
             bytes,
+            section_bit: POINTER_SECTION,
             sections: data.to_vec(),
             kinds: Vec::new(),
             strings: Vec::new(),
@@ -259,7 +327,7 @@ impl<'a> Objects<'a> {
         }
         let mut pointer = 0u32;
         for fours in starts {
-            pointer = pointer.checked_add(u32::try_from(fours).ok()?.checked_mul(4)?)?;
+            pointer = pointer.checked_add(u32::try_from(fours).ok()?.checked_mul(4)?)?.checked_add(more)?;
             let start = objects.at(pointer)?;
             objects.starts.push(start);
         }
@@ -295,8 +363,8 @@ impl<'a> Objects<'a> {
 
     /// Where a pointer leads in the file.
     fn at(&self, pointer: u32) -> Option<usize> {
-        let &(start, size) = self.sections.get((pointer >> POINTER_SECTION) as usize)?;
-        let offset = (pointer & POINTER_OFFSET) as usize;
+        let &(start, size) = self.sections.get((pointer >> self.section_bit) as usize)?;
+        let offset = (pointer & ((1 << self.section_bit) - 1)) as usize;
         (offset < size).then_some(start + offset)
     }
 
@@ -346,6 +414,17 @@ impl<'a> Objects<'a> {
         }
         let items = self.object(list, 0x14)?;
         (0..count).map(|index| self.at(be32(self.bytes, items + index * 4)?)).collect()
+    }
+
+    /// The object's own name, which its scripts know it by.
+    pub fn name(&self, object: usize) -> Option<&str> {
+        self.text(object, PICTURE_NAME)
+    }
+
+    /// The file's last section, where a language file keeps its texts.
+    pub fn last_section(&self) -> Option<&'a [u8]> {
+        let &(start, size) = self.sections.last()?;
+        self.bytes.get(start..start.checked_add(size)?.min(self.bytes.len()))
     }
 
     /// The outside name a field's handle gives, such as a material's.
