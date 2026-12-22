@@ -762,13 +762,13 @@ fn around_shape(rgba: &[u8], width: usize, height: usize) -> (Vec<u8>, usize) {
 
 /// One of the Wii's pictures as RGBA, top row first, its alpha taken from
 /// the picture kept for it: a grey one, whose green has the most bits of
-/// the three. `None` for a picture not in CMPR, or shorter than its size
-/// says.
+/// the three. `None` for a picture not in CMPR, without a width or a height,
+/// or shorter than its size says.
 fn wii_upright(picture: &igz::Picture) -> Option<Vec<u8>> {
-    if picture.format != CMPR {
+    let (width, height) = (picture.width, picture.height);
+    if picture.format != CMPR || width == 0 || height == 0 {
         return None;
     }
-    let (width, height) = (picture.width, picture.height);
     let mut rgba = gx::decode(&picture.pixels, width, height)?;
     if let Some(alpha) = &picture.alpha {
         let alpha = gx::decode(alpha, width, height)?;
@@ -1100,6 +1100,9 @@ fn badge_cover(x: usize, y: usize) -> u32 {
 /// A picture's pixels as RGBA, top row first.
 fn upright(picture: &igz::Picture) -> Result<Vec<u8>, String> {
     let (width, height) = (picture.width, picture.height);
+    if width == 0 || height == 0 {
+        return Err("A picture in the game has no width or no height.".to_string());
+    }
     // A side that isn't a multiple of 4 is stored as whole blocks; the
     // pixels past it are cut off once decoded. Trap Team's villains are 171.
     let (wide, high) = (width.div_ceil(4), height.div_ceil(4));

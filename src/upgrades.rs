@@ -527,6 +527,8 @@ const WII_SQUARE: usize = 512;
 const WII_CLEAR: usize = 76;
 
 /// An icon as RGBA, `ICON_WIDE` wide at most, with its width and height.
+/// `None` for one that doesn't read, or too flat to have a row left at that
+/// width.
 fn icon(bytes: &[u8]) -> Option<(Vec<u8>, usize, usize)> {
     let picture = match igz::screen(bytes) {
         Some(pictures) => pictures.into_iter().next()?,
@@ -548,6 +550,9 @@ fn icon(bytes: &[u8]) -> Option<(Vec<u8>, usize, usize)> {
         return Some((rgba, width, height));
     }
     let high = (height * ICON_WIDE + width / 2) / width;
+    if high == 0 {
+        return None;
+    }
     Some((super::shrink(&rgba, (width, height), (ICON_WIDE, high)), ICON_WIDE, high))
 }
 
@@ -926,6 +931,23 @@ mod tests {
             assert!(written.contains(r#""kind":"soul_gem","order":1,"name":"English name 11","description":"English \"text\" 11, press {attack2}","price":800}"#));
         }
         std::fs::remove_dir_all(game).unwrap();
+    }
+
+    #[test]
+    fn an_icon_without_a_size_is_no_icon() {
+        // Enough pixels for 1024 x 4 in every format.
+        let pixels = vec![0xff; 1024 * 8];
+        let ps3 = |width, height| icon(&igz_tests::build(8, None, crate::DXT5_PS3[1], width, height, &pixels));
+        let wii = |width, height| icon(&igz_tests::build_wii(&[("", 1, width, height, &pixels)]));
+        for icon in [&ps3 as &dyn Fn(u16, u16) -> _, &wii] {
+            let size = |width, height| icon(width, height).map(|(rgba, width, height): (Vec<u8>, _, _)| (rgba.len(), width, height));
+            assert_eq!(size(8, 4), Some((8 * 4 * 4, 8, 4)));
+            for (width, height) in [(0, 4), (4, 0), (0, 0), (0, 512), (512, 0)] {
+                assert_eq!(size(width, height), None, "{width} x {height}");
+            }
+            // One row of 1024 leaves none once it is shrunk.
+            assert_eq!(size(1024, 1), None);
+        }
     }
 
     #[test]
