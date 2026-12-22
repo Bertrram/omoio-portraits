@@ -207,7 +207,8 @@ pub fn figure(source: &str) -> Option<(u16, u16)> {
 /// `.../traps/square/217_12291.png/...`), and become `<id>-<variant>` as for
 /// SWAP Force. A villain is numbered (`.../villains/captured/1001_villaincaptured.png/...`)
 /// and becomes `villain-<number>`, or `villain-<number>-loose` for the
-/// picture the game shows of one out of a trap.
+/// picture the game shows of one out of a trap. The game writes Nitro Magna
+/// Charge's variant, 9218, as 9128 (`2010_9128_...`), on both consoles.
 pub fn trap_team(path: &str) -> Option<String> {
     let mut parts = path.rsplit('/');
     parts.next()?;
@@ -221,10 +222,20 @@ pub fn trap_team(path: &str) -> Option<String> {
             let mut fields = picture.split('_');
             let id: u16 = fields.next()?.parse().ok()?;
             let variant: u16 = fields.next()?.parse().ok()?;
+            let variant = if (id, variant) == (2010, 9128) { 9218 } else { variant };
             Some(format!("{id}-{variant:04x}"))
         }
         _ => None,
     }
+}
+
+/// The bottom half that goes with a swapper's top, both as `trap_team` names
+/// them. Trap Team keeps a picture of the top only, and shows the swapper by
+/// it.
+pub fn trap_team_bottom(top: &str) -> Option<String> {
+    let (id, variant) = top.split_once('-')?;
+    let swapper = id.parse::<u16>().ok()?.checked_sub(TOPS)?;
+    (usize::from(swapper) < SWAPPERS.len()).then(|| format!("{}-{variant}", BOTTOMS + swapper))
 }
 
 /// Skylanders Giants' Collection screen, which shows each figure it knows as
@@ -539,7 +550,17 @@ mod tests {
         assert_eq!(named("x/collection_images/villains/escaped/1046_villainescaped.png/0x5.igz"), Some("villain-1046-loose".to_string()));
         assert_eq!(named("x/ui_sky4/collection_images/traps/square/square_highlight.png/0x6.igz"), None);
         assert_eq!(named("x/ui_sky4/trappersight/png/elementalvignette_life_left.png/0x7.igz"), None);
+        assert_eq!(named("x/skylander_toys/2013/2013_swapforce/2010_9128_magnacharge.png/0x8.igz"), Some("2010-2402".to_string()));
         assert_eq!(named("c:/tfb/build/wiiu/levels/criminal_audio_sky4/x.wav/0x8.wav.hz.wav.enc"), None);
+    }
+
+    #[test]
+    fn trap_team_shows_a_swappers_bottom_by_its_top() {
+        assert_eq!(trap_team_bottom("2000-2000"), Some("1000-2000".to_string()));
+        assert_eq!(trap_team_bottom("2015-2402"), Some("1015-2402".to_string()));
+        for other in ["2016-2000", "462-3000", "3000-2000", "villain-1001", "villain-1001-loose"] {
+            assert_eq!(trap_team_bottom(other), None, "{other}");
+        }
     }
 
     #[test]

@@ -30,7 +30,8 @@ and sidekick its Collection screen shows, the eight element symbols as
 the Swap Zone badge of each way a swapper moves as `movement-<name>.png`.
 From Trap Team it writes every trap the same way as the figures, and each
 villain as the Villain Vault shows it, in a trap (`villain-<number>.png`) and
-out of one (`villain-<number>-loose.png`). From Spyro's Adventure it writes
+out of one (`villain-<number>-loose.png`). A swapper's bottom gets its
+top's picture, as the game shows a swapper by its top. From Spyro's Adventure it writes
 each Skylander whole, as its versus screen shows them, the element symbols,
 and the magic items it has pictures of, as it shows them on screen: on the
 PS3 the four that came with the adventure packs. It prints

@@ -836,8 +836,11 @@ fn trap_team(game: &Path, folder: &Path) -> Result<usize, String> {
         if !dxt5(picture.format) {
             continue;
         }
-        write(&folder.join(format!("{name}.png")), picture.width, picture.height, &upright(&picture)?)?;
-        written += 1;
+        let rgba = upright(&picture)?;
+        for name in std::iter::once(name.clone()).chain(names::trap_team_bottom(name)) {
+            write(&folder.join(format!("{name}.png")), picture.width, picture.height, &rgba)?;
+            written += 1;
+        }
     }
     println!("progress {steps} {steps}");
     Ok(written)
