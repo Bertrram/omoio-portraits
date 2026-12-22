@@ -106,8 +106,8 @@ has the first six.
 - `price` is the game's own in gold, before any discount. It is left out
   when the game's list of prices isn't in the copy.
 - `icon` is the picture's path from the folder, up to 192 pixels wide. It is
-  left out when the game has none, as for two of Trap Team's Wow Pows. More
-  than one character can have the same.
+  left out when the game has none, as for two of Trap Team's Wow Pows, or one
+  that doesn't read. More than one character can have the same.
 - `{attack1}`, `{attack2}`, `{attack3}` and `{jump}` in a text are the
   controller's buttons. A text may have several lines.
 
