@@ -92,7 +92,9 @@ has the first six.
 - `version` is the format's. It goes up only when a program that reads the
   old one would get the new one wrong. New fields may come without that.
 - `id` is the figure's number, the same for every variant. A swapper's top
-  and bottom are a character each.
+  and bottom are a character each. Dark Spyro and the first Legendary
+  figures have numbers of their own, and are there with the plain figure's
+  upgrades and icons.
 - `kind` is `basic`, `path`, `soul_gem` or `wow_pow`, and `order` the
   upgrade's place among its kind, on its own path for `path`, from 1. A
   character has four basic upgrades and three on each path, half a swapper
@@ -104,7 +106,8 @@ has the first six.
 - `price` is the game's own in gold, before any discount. It is left out
   when the game's list of prices isn't in the copy.
 - `icon` is the picture's path from the folder, up to 192 pixels wide. It is
-  left out when the game has none, as for two of Trap Team's Wow Pows.
+  left out when the game has none, as for two of Trap Team's Wow Pows. More
+  than one character can have the same.
 - `{attack1}`, `{attack2}`, `{attack3}` and `{jump}` in a text are the
   controller's buttons. A text may have several lines.
 

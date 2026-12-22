@@ -100,7 +100,14 @@ pub struct Game {
     /// Files that hold another character's data as a stand-in, with texts
     /// such as "Your Upgrade 1", under the number of a real one.
     stand_ins: &'static [&'static str],
+    /// The files numbered otherwise than the figure, and the figure's number.
+    renumbered: &'static [(u16, u16)],
 }
+
+/// The figures with a number of their own whose file is a variant of another
+/// character's, with the same upgrades in all three games: Dark Spyro, and
+/// Legendary Bash, Spyro, Trigger Happy and Chop Chop.
+const SAME_AS: [(u16, u16); 5] = [(28, 16), (404, 4), (416, 16), (419, 19), (430, 30)];
 
 /// Where a game keeps what its upgrades cost, nine prices from the first
 /// upgrade to the Wow Pow, or eight without one.
@@ -122,6 +129,7 @@ pub const SPYROS_ADVENTURE_WII: Game = Game {
     buttons: EARLY_BUTTONS,
     left_over: None,
     stand_ins: &[],
+    renumbered: &[],
 };
 pub const GIANTS: Game = Game {
     root: "PS3_GAME/USRDIR/",
@@ -136,6 +144,9 @@ pub const TRAP_TEAM: Game = Game {
     buttons: [(']', "{attack1}"), ('{', "{attack2}"), ('}', "{attack3}"), ('[', "{jump}")],
     left_over: Some(('[', ']')),
     stand_ins: &["475_life_harvester"],
+    // The sidekicks new as playable figures. File 505 is Drobit's, while
+    // figure 505 is Terrabite, as the game's own figure pictures show.
+    renumbered: &[(494, 543), (495, 505), (496, 542), (497, 540), (498, 514), (499, 526), (500, 541), (501, 519), (505, 510)],
 };
 
 /// What an upgrade is in the game's menu.
@@ -194,13 +205,14 @@ pub struct Characters {
 }
 
 /// One character as written to `upgrades.json`.
+#[derive(Clone)]
 struct Character {
-    id: u16,
     /// The name and the description of each path.
     paths: [(String, String); 2],
     upgrades: Vec<Upgrade>,
 }
 
+#[derive(Clone)]
 struct Upgrade {
     place: Place,
     name: String,
@@ -253,19 +265,25 @@ impl Characters {
     /// was. `done` is told each one as it is finished.
     pub fn write(mut self, folder: &Path, language: Option<&str>, done: &mut dyn FnMut()) -> Result<usize, String> {
         let prices = self.prices().unwrap_or_default();
-        let mut characters: Vec<(&str, Character)> = Vec::new();
-        for (id, stems) in std::mem::take(&mut self.stems) {
+        let mut characters: BTreeMap<u16, (&str, Character)> = BTreeMap::new();
+        for (number, stems) in std::mem::take(&mut self.stems) {
             let mut found: Vec<_> = stems.iter().filter_map(|stem| Some((stem, self.script(stem)?))).collect();
             // Two characters under one number can't be told apart here.
             if let (Some((stem, script)), true) = (found.pop(), found.is_empty()) {
-                if let Some((language, read)) = self.character(id, stem, &script, language, folder)? {
-                    characters.push((language, read));
+                let id = self.game.renumbered.iter().find(|(file, _)| *file == number).map_or(number, |&(_, figure)| figure);
+                if let Some(read) = self.character(id, stem, &script, language, folder)? {
+                    characters.insert(id, read);
                 }
             }
             done();
         }
         if characters.is_empty() {
             return Ok(0);
+        }
+        for (id, same) in SAME_AS {
+            if let Some(read) = characters.get(&same).cloned() {
+                characters.insert(id, read);
+            }
         }
         std::fs::write(folder.join(FILE), json(&characters, &prices)).map_err(|_| "Couldn't write the upgrades into the folder.".to_string())?;
         Ok(characters.len())
@@ -323,7 +341,7 @@ impl Characters {
         let paths = lists.paths.map(|(name, description)| (text(name), text(description)));
         self.icons(id, stem, &lists.pictures, &mut upgrades, folder)?;
         let upgrades = upgrades.into_iter().map(|(_, upgrade)| upgrade).collect();
-        Ok(Some((language, Character { id, paths, upgrades })))
+        Ok(Some((language, Character { paths, upgrades })))
     }
 
     /// Writes the icon of each upgrade, numbered by its place in the game's
@@ -534,16 +552,15 @@ fn icon(bytes: &[u8]) -> Option<(Vec<u8>, usize, usize)> {
 }
 
 /// The characters as `upgrades.json`, each on a line of its own.
-fn json(characters: &[(&str, Character)], prices: &[u32]) -> String {
+fn json(characters: &BTreeMap<u16, (&str, Character)>, prices: &[u32]) -> String {
     let lines: Vec<String> = characters
         .iter()
-        .map(|(language, character)| {
+        .map(|(id, (language, character))| {
             let paths: Vec<String> =
                 character.paths.iter().map(|(name, description)| format!("{{\"name\":{},\"description\":{}}}", quoted(name), quoted(description))).collect();
             let upgrades: Vec<String> = character.upgrades.iter().map(|upgrade| upgrade.json(prices)).collect();
             format!(
-                "{{\"id\":{},\"language\":{},\"paths\":[{}],\"upgrades\":[{}]}}",
-                character.id,
+                "{{\"id\":{id},\"language\":{},\"paths\":[{}],\"upgrades\":[{}]}}",
                 quoted(language),
                 paths.join(","),
                 upgrades.join(",")
@@ -851,19 +868,26 @@ mod tests {
                 ("020_second.bld", bld(11, 1, &[])),
                 ("021_broken.bld", b"IGA\x1a".to_vec()),
                 ("475_life_harvester.bld", bld(11, 1, &[])),
+                // Sidekicks, under the numbers of their files.
+                ("495_mini_other.bld", bld(11, 1, &[])),
+                ("505_mini_sample.bld", bld(11, 1, &[])),
                 ("init_setup.bld", build_trap_team(&[("level.bld", &prices.finish())])),
             ],
         );
         let folder = game.join("pictures");
         std::fs::create_dir_all(&folder).unwrap();
         let characters = Characters::find(&game, &TRAP_TEAM).unwrap();
-        assert_eq!(characters.count(), 4);
+        assert_eq!(characters.count(), 6);
         let mut done = 0;
-        assert_eq!(characters.write(&folder, Some("da"), &mut || done += 1), Ok(2));
-        assert_eq!(done, 4);
+        assert_eq!(characters.write(&folder, Some("da"), &mut || done += 1), Ok(6));
+        assert_eq!(done, 6);
         let written = std::fs::read_to_string(folder.join(FILE)).unwrap();
         let lines: Vec<&str> = written.lines().collect();
-        assert_eq!((lines[0], lines.len()), ("{\"version\":1,\"characters\":[", 4));
+        assert_eq!((lines[0], lines.len()), ("{\"version\":1,\"characters\":[", 8));
+        let ids: Vec<&str> = lines[1..7].iter().map(|line| line[6..].split_once(',').unwrap().0).collect();
+        assert_eq!(ids, ["16", "28", "416", "505", "510", "1014"]);
+        // Dark Spyro has Spyro's, icons and all.
+        assert_eq!(lines[2][10..], lines[1][10..]);
         assert!(lines[1].starts_with(
             r#"{"id":16,"language":"da","paths":[{"name":"Dansk one","description":"Dansk about one"},{"name":"Dansk two","description":"Dansk about two"}],"upgrades":[{"kind":"basic","order":1,"name":"Dansk name 1","description":"Dansk \"text\" 1, press {attack1}","price":10,"icon":"upgrades/16-1.png"},"#
         ));
@@ -871,7 +895,7 @@ mod tests {
         // The twelfth has a picture named, which isn't in the archive; the
         // thirteenth has none, so it is no upgrade.
         assert!(lines[1].ends_with(r#"{"kind":"wow_pow","year":2012,"order":1,"name":"Dansk name 12","description":"Dansk \"text\" 12, press {attack1}","price":90}]},"#));
-        assert!(lines[2].starts_with(r#"{"id":1014,"language":"en","#));
+        assert!(lines[6].starts_with(r#"{"id":1014,"language":"en","#));
         let icon = |name: &str| std::fs::metadata(folder.join(FOLDER).join(name)).is_ok();
         assert_eq!((icon("16-1.png"), icon("16-2.png"), icon("16-3.png"), icon("1014-1.png")), (true, true, false, false));
         std::fs::remove_dir_all(game).unwrap();
@@ -897,7 +921,7 @@ mod tests {
         // Omoio gives the folder DATA, or the one above it.
         for given in [game.join("DATA"), game.clone()] {
             let characters = Characters::find(&given, &SPYROS_ADVENTURE_WII).unwrap();
-            assert_eq!(characters.write(&game, Some("xx"), &mut || ()), Ok(1));
+            assert_eq!(characters.write(&game, Some("xx"), &mut || ()), Ok(3));
             let written = std::fs::read_to_string(game.join(FILE)).unwrap();
             assert!(written.contains(r#""kind":"soul_gem","order":1,"name":"English name 11","description":"English \"text\" 11, press {attack2}","price":800}"#));
         }
