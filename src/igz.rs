@@ -131,6 +131,12 @@ fn be32(bytes: &[u8], at: usize) -> Option<u32> {
     bytes.get(at..at + 4).map(|b| u32::from_be_bytes(b.try_into().unwrap()))
 }
 
+/// A picture's pixels, none when the file ends before they do: the picture is
+/// still told by its name, and whoever shows it finds it too short.
+fn kept_pixels(bytes: &[u8], place: std::ops::Range<usize>) -> Vec<u8> {
+    bytes.get(place).unwrap_or_default().to_vec()
+}
+
 /// The file's version, known here or not. `None` when it isn't in the
 /// game's own format.
 pub fn version(bytes: &[u8]) -> Option<u32> {
@@ -194,7 +200,7 @@ pub fn read(bytes: &[u8]) -> Option<Picture> {
         format: format?,
         width: be16(bytes, object.offset + size_in_object)?,
         height: be16(bytes, object.offset + size_in_object + 2)?,
-        pixels: bytes.get(pixels.offset + pixels.align..pixels.offset + pixels.size)?.to_vec(),
+        pixels: kept_pixels(bytes, pixels.offset + pixels.align..pixels.offset + pixels.size),
         alpha: None,
     })
 }
@@ -344,7 +350,7 @@ impl<'a> Objects<'a> {
             format: self.format?,
             width: usize::from(self.half(image, IMAGE_SIZE)?),
             height: usize::from(self.half(image, IMAGE_SIZE + 2)?),
-            pixels: self.bytes.get(pixels..pixels + size)?.to_vec(),
+            pixels: kept_pixels(self.bytes, pixels..pixels + size),
             alpha: None,
         })
     }
@@ -572,7 +578,7 @@ pub fn screen(bytes: &[u8]) -> Option<Vec<Picture>> {
             format,
             width: be16(bytes, object + size_at)?,
             height: be16(bytes, object + size_at + 2)?,
-            pixels: bytes.get(start..start + length)?.to_vec(),
+            pixels: kept_pixels(bytes, start..start + length),
             alpha: None,
         };
         // Only the Wii's pictures are marked; Giants' just have a word there.
@@ -905,7 +911,7 @@ pub(crate) mod tests {
 
     /// One of Giants' screens laid out as the game's are, with an object of
     /// another kind and then a picture named by `path`, its pixels `pixels`.
-    fn build_screen(path: &str, format: u32, width: u16, height: u16, pixels: &[u8]) -> Vec<u8> {
+    pub(crate) fn build_screen(path: &str, format: u32, width: u16, height: u16, pixels: &[u8]) -> Vec<u8> {
         let word = |out: &mut Vec<u8>, value: u32| out.extend_from_slice(&value.to_be_bytes());
         let mut out = vec![0; 0x800];
         out[0..4].copy_from_slice(&MAGIC.to_be_bytes());

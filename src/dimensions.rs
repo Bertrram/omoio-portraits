@@ -43,6 +43,7 @@
 //! page it packs them into, `charactericontpage_nxg.tsh`; this reads each
 //! from its own file, whole.
 
+use crate::output::Output;
 use flate2::read::DeflateDecoder;
 use std::collections::HashMap;
 use std::fs::File;
@@ -103,32 +104,34 @@ pub fn knows(title_id: &str) -> bool {
 }
 
 /// Writes the picture of each toy the game numbers, `<number>.png`, cut to
-/// the square around its shape with its alpha. Gives how many were written.
-pub fn pictures(game: &Path, out: &Path, progress: &mut dyn FnMut(usize, usize)) -> Result<usize, String> {
+/// the square around its shape with its alpha.
+pub fn pictures(game: &Path, out: &mut Output, progress: &mut dyn FnMut(usize, usize)) -> Result<(), String> {
     let archives = archives(&crate::game_folder(game).join(USRDIR));
     if archives.is_empty() {
         return Err("Couldn't find the game's archives in this folder.".to_string());
     }
     let table = find(&archives, COLLECTION).ok_or("This copy of LEGO Dimensions has no list of its toys Omoio can read.")?;
     let numbered = collection(&String::from_utf8_lossy(&table));
-    std::fs::create_dir_all(out).map_err(|_| "Couldn't make the folder for the pictures.".to_string())?;
+    out.make_folder()?;
     let toys: Vec<(&str, u32)> = numbered.iter().map(|(name, number)| (name.as_str(), *number)).chain(NAMED_ONLY).collect();
     let steps = toys.len();
-    let mut written = Vec::new();
     for (done, &(name, number)) in toys.iter().enumerate() {
         progress(done, steps);
-        if written.contains(&number) {
+        let path = format!("{ICONS}{name}{ICON_ENDING}");
+        let number = number.to_string();
+        // A picture the game hasn't is no damaged one.
+        if out.has(&number) || !archives.iter().any(|archive| archive.files.contains_key(&hash(&path))) {
             continue;
         }
-        let Some((width, height, rgba)) = find(&archives, &format!("{ICONS}{name}{ICON_ENDING}")).and_then(|bytes| dds(&bytes)) else {
-            continue;
-        };
-        let (square, side) = crate::around_shape(&rgba, width, height);
-        crate::write(&out.join(format!("{number}.png")), side, side, &square)?;
-        written.push(number);
+        let picture = find(&archives, &path).and_then(|bytes| dds(&bytes)).ok_or_else(|| crate::NOT_A_PICTURE.to_string());
+        let cut = picture.map(|(width, height, rgba)| {
+            let (square, side) = crate::around_shape(&rgba, width, height);
+            (square, side, side)
+        });
+        out.add(&number, cut)?;
     }
     progress(steps, steps);
-    Ok(written.len())
+    Ok(())
 }
 
 /// Each name the table numbers, with its number, in the table's order.
@@ -202,7 +205,7 @@ fn index(list: &[u8]) -> Option<HashMap<u32, Entry>> {
     let text_at = names_at + 4 + le32(list, names_at)? as usize * NAME_NODE;
     let hashes_at = text_at + 4 + le32(list, text_at)? as usize;
     list.get(hashes_at..hashes_at + count * 4)?;
-    let mut files = HashMap::with_capacity(count);
+    let mut files = HashMap::new();
     for index in 0..count {
         let at = 12 + index * ENTRY;
         let entry = list.get(at..at + ENTRY)?;
@@ -285,6 +288,9 @@ fn dds(bytes: &[u8]) -> Option<(usize, usize, Vec<u8>)> {
         return None;
     }
     let (height, width) = (le32(bytes, 12)? as usize, le32(bytes, 16)? as usize);
+    if width == 0 || height == 0 {
+        return None;
+    }
     let (wide, high) = (width.div_ceil(4), height.div_ceil(4));
     let pixels = bytes.get(DDS_PIXELS..)?;
     let format = bytes.get(84..88)?;
@@ -441,6 +447,63 @@ mod tests {
         assert_eq!(collection(text), [("batman".to_string(), 1), ("ti_badcopcar_2".to_string(), 1001)]);
     }
 
+    /// An archive's list and its data, holding `files` as they are.
+    fn build(files: &[(&str, &[u8])]) -> (Vec<u8>, Vec<u8>) {
+        let mut list = [0i32.to_le_bytes(), (-7i32).to_le_bytes(), (files.len() as i32).to_le_bytes()].concat();
+        let mut data = Vec::new();
+        for (_, bytes) in files {
+            list.extend_from_slice(&((data.len() >> 8) as u32).to_le_bytes());
+            list.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+            list.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+            list.extend_from_slice(&[0, 0, 0, data.len() as u8]);
+            data.extend_from_slice(bytes);
+        }
+        // No tree of names and no text of them.
+        list.extend_from_slice(&[0; 8]);
+        for (path, _) in files {
+            list.extend_from_slice(&hash(path).to_le_bytes());
+        }
+        (list, data)
+    }
+
+    /// A DDS picture in DXT1, `side` pixels square, with `pixels`.
+    fn build_dds(side: u32, pixels: &[u8]) -> Vec<u8> {
+        let mut out = vec![0; DDS_PIXELS];
+        out[..4].copy_from_slice(DDS);
+        out[4..8].copy_from_slice(&(DDS_HEADER as u32).to_le_bytes());
+        out[12..16].copy_from_slice(&side.to_le_bytes());
+        out[16..20].copy_from_slice(&side.to_le_bytes());
+        out[84..88].copy_from_slice(DXT1);
+        out.extend_from_slice(pixels);
+        out
+    }
+
+    #[test]
+    fn a_damaged_picture_is_skipped_and_the_others_written() {
+        let table = b"Collect \"Batman\" portal_model_id 1\r\ncollect \"Gandalf\" portal_model_id 2\r\ncollect \"Wyldstyle\" portal_model_id 3\r\ncollect \"Nobody\" portal_model_id 4\r\n";
+        let icon = |name: &str| format!("{ICONS}{name}{ICON_ENDING}");
+        let red = [0x00, 0xf8, 0x00, 0x00, 0, 0, 0, 0];
+        let (list, data) = build(&[
+            (COLLECTION, table),
+            (&icon("batman"), &build_dds(4, &red)),
+            // Pixels cut short, and a picture without a size.
+            (&icon("gandalf"), &build_dds(4, &red[..5])),
+            (&icon("wyldstyle"), &build_dds(0, &red)),
+        ]);
+        let game = std::env::temp_dir().join(format!("omoio-portraits-{}-dimensions-damaged", std::process::id()));
+        let folder = game.join(USRDIR);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("GAME.HDR"), list).unwrap();
+        std::fs::write(folder.join("GAME.DAT"), data).unwrap();
+        let mut out = Output::new(&game.join("pictures"));
+        pictures(&game, &mut out, &mut |_, _| ()).unwrap();
+        assert_eq!(out.count(), 1);
+        assert!(out.has("1"));
+        // The fourth has no picture in the game, which is nothing to say.
+        assert_eq!(out.skipped().map(|(name, _)| name).collect::<Vec<_>>(), ["2", "3"]);
+        std::fs::remove_dir_all(game).unwrap();
+    }
+
     /// Reads the copy of the game named by OMOIO_LEGO_DIMENSIONS, the
     /// folder that holds PS3_GAME, into a folder of its own in the system's
     /// temporary folder. Never runs without being asked for.
@@ -450,8 +513,10 @@ mod tests {
         let game = std::env::var("OMOIO_LEGO_DIMENSIONS").expect("Set OMOIO_LEGO_DIMENSIONS to a copy of the game.");
         let out = std::env::temp_dir().join("omoio-portraits-dimensions");
         let mut steps = Vec::new();
-        let written = pictures(Path::new(&game), &out, &mut |done, of| steps.push((done, of))).unwrap();
-        assert!(written >= 188, "wrote {written}");
+        let mut written = Output::new(&out);
+        pictures(Path::new(&game), &mut written, &mut |done, of| steps.push((done, of))).unwrap();
+        assert!(written.count() >= 188, "wrote {}", written.count());
+        assert_eq!(written.skipped().next(), None);
         assert_eq!(steps.last(), Some(&(steps[0].1, steps[0].1)));
         for number in [1, 44, 1000, 1169] {
             assert!(out.join(format!("{number}.png")).is_file(), "no {number}.png");

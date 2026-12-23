@@ -167,7 +167,7 @@ impl Archive {
     /// the blocks they lie in are unpacked.
     pub fn read_range(&mut self, entry: &Entry, start: u64, length: u64) -> Result<Vec<u8>, String> {
         let length = length.min(entry.size.saturating_sub(start));
-        let mut bytes = Vec::with_capacity(length as usize);
+        let mut bytes = Vec::new();
         let end = entry.offset + start + length;
         let mut at = entry.offset + start;
         while at < end {

@@ -37,6 +37,13 @@ and the magic items it has pictures of, as it shows them on screen: on the
 PS3 the four that came with the adventure packs. It prints
 `progress <done> <of>` as it goes and `done <written>` at the end.
 
+A picture that is damaged in the game's files is left out, and the others are
+written. Each one is named before `done`, on a line of its own,
+`skipped <name> <why>`: the name its file would have had, without `.png`, and
+a sentence. Where even whose picture it is doesn't read, it is the name or
+the place the game gives it. When none of the pictures read, it stops with an
+error, as it does when the archive most of them are in doesn't open.
+
 From SuperChargers it writes every toy its Collection screen shows, as the
 game's own toy data names them: each vehicle (ids 3220 to 3241), SuperCharger
 (3400 to 3428), trophy (3500 to 3503) and older figure, with every variant

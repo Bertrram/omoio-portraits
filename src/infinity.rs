@@ -34,6 +34,7 @@
 //! src/Cafe/OS/libs/nsyshid/Infinity.cpp, read 4 November 2026) and checked
 //! by eye.
 
+use crate::output::Output;
 use flate2::read::DeflateDecoder;
 use std::io::Read;
 use std::path::Path;
@@ -197,33 +198,35 @@ pub fn knows(title_id: &str) -> bool {
 }
 
 /// Every picture into `out`, telling `progress` how many of how many are
-/// done as it goes. Gives how many were written.
-pub fn pictures(game: &Path, out: &Path, progress: &mut dyn FnMut(usize, usize)) -> Result<usize, String> {
+/// done as it goes.
+pub fn pictures(game: &Path, out: &mut Output, progress: &mut dyn FnMut(usize, usize)) -> Result<(), String> {
     let missing = || "This copy of Disney Infinity is missing the files its pictures are in.".to_string();
     let heroes = super::game_file(game, HALL_OF_HEROES)?.ok_or_else(missing)?;
     let icons = super::game_file(game, ICONS)?.ok_or_else(missing)?;
     let unreadable = || "Couldn't read the archives Disney Infinity keeps its pictures in.".to_string();
     let heroes = Zip::open(&heroes).ok_or_else(unreadable)?;
     let icons = Zip::open(&icons).ok_or_else(unreadable)?;
-    std::fs::create_dir_all(out).map_err(|_| "Couldn't make the folder for the pictures.".to_string())?;
+    out.make_folder()?;
     let wanted: Vec<(&Zip, String, u32)> = CHARACTERS
         .iter()
         .map(|&(name, number)| (&heroes, format!("av_{name}"), number))
         .chain(DISCS.iter().map(|&(name, number)| (&icons, format!("igp_coin_{name}"), number)))
         .collect();
     let steps = wanted.len();
-    let mut written = 0;
     for (done, (archive, name, number)) in wanted.iter().enumerate() {
         progress(done, steps);
-        let Some((rgba, width, height)) = picture(archive, name) else {
+        // A picture the game hasn't is no damaged one.
+        if !archive.has(&format!("{name}{MTB}")) {
             continue;
-        };
-        let (square, side) = super::around_shape(&rgba, width, height);
-        super::write(&out.join(format!("{number}.png")), side, side, &square)?;
-        written += 1;
+        }
+        let cut = picture(archive, name).ok_or_else(|| super::NOT_A_PICTURE.to_string()).map(|(rgba, width, height)| {
+            let (square, side) = super::around_shape(&rgba, width, height);
+            (square, side, side)
+        });
+        out.add(&number.to_string(), cut)?;
     }
     progress(steps, steps);
-    Ok(written)
+    Ok(())
 }
 
 /// The picture `<name>.mtb` of an archive as RGBA, top row first, with its
@@ -370,7 +373,7 @@ impl<'a> Zip<'a> {
         let end = (last.saturating_sub(LONGEST_COMMENT)..=last).rev().find(|&at| &bytes[at..at + 4] == END)?;
         let count = le16(bytes, end + 10)?;
         let mut at = le32(bytes, end + 16)?;
-        let mut files = Vec::with_capacity(count);
+        let mut files = Vec::new();
         for _ in 0..count {
             if bytes.get(at..at + 4)? != ENTRY {
                 return None;
@@ -389,6 +392,10 @@ impl<'a> Zip<'a> {
         Some(Zip { bytes, files })
     }
 
+    fn has(&self, name: &str) -> bool {
+        self.files.iter().any(|file| file.name == name)
+    }
+
     /// A file of the archive by its name, unpacked. `None` when it hasn't
     /// one, or it doesn't unpack to its size.
     fn read(&self, name: &str) -> Option<Vec<u8>> {
@@ -402,7 +409,7 @@ impl<'a> Zip<'a> {
         let bytes = match file.method {
             STORED => packed.to_vec(),
             DEFLATED => {
-                let mut out = Vec::with_capacity(file.size);
+                let mut out = Vec::new();
                 DeflateDecoder::new(packed).read_to_end(&mut out).ok()?;
                 out
             }
@@ -594,7 +601,9 @@ mod tests {
         }
         let folder = game.join("pictures");
         let mut steps = Vec::new();
-        assert_eq!(pictures(&game, &folder, &mut |done, of| steps.push((done, of))), Ok(3));
+        let mut out = Output::new(&folder);
+        pictures(&game, &mut out, &mut |done, of| steps.push((done, of))).unwrap();
+        assert_eq!((out.count(), out.skipped().count()), (3, 0));
         let mut written: Vec<String> = std::fs::read_dir(&folder).unwrap().map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned()).collect();
         written.sort();
         // The crystal Mr. Incredible has his picture too.
@@ -610,6 +619,34 @@ mod tests {
         std::fs::remove_dir_all(game).unwrap();
     }
 
+    #[test]
+    fn a_damaged_picture_is_skipped_and_the_others_written() {
+        let red = [255, 255, 0, 0, 0, 0, 0, 0, 0x00, 0xf8, 0x00, 0xf8, 0, 0, 0, 0];
+        // Mrs. Incredible's pixels are cut short.
+        let heroes = build_zip(&[
+            ("av_bob.mtb", &build_mtb("av_bob", [0x56; 8], DXT5, 4, 4, 16), true),
+            ("textures/5656565656565656.tbody", &red, true),
+            ("av_helen.mtb", &build_mtb("av_helen", [0x57; 8], DXT5, 4, 4, 16), true),
+            ("textures/5757575757575757.tbody", &red[..9], true),
+        ]);
+        let icons = build_zip(&[("igp_coin_boltstrength.mtb", b"LDNB but nothing more", true)]);
+        let game = std::env::temp_dir().join(format!("omoio-portraits-{}-infinity-damaged", std::process::id()));
+        for (inside, bytes) in [(HALL_OF_HEROES, &heroes), (ICONS, &icons)] {
+            let path = game.join(inside);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, bytes).unwrap();
+        }
+        let mut out = Output::new(&game.join("pictures"));
+        pictures(&game, &mut out, &mut |_, _| ()).unwrap();
+        assert_eq!(out.count(), 2);
+        assert!(out.has("1000001") && out.has("1000030"));
+        let number = |table: &[(&str, u32)], name: &str| table.iter().find(|(own, _)| *own == name).unwrap().1.to_string();
+        let skipped: Vec<&str> = out.skipped().map(|(name, _)| name).collect();
+        assert!(skipped.contains(&number(&CHARACTERS, "helen").as_str()));
+        assert!(skipped.contains(&number(&DISCS, "boltstrength").as_str()));
+        std::fs::remove_dir_all(game).unwrap();
+    }
+
     /// Reads the copy of the game named by OMOIO_INFINITY_PS3, the folder
     /// that holds PS3_GAME, so it never runs where there is none:
     /// `cargo test -- --ignored`.
@@ -618,7 +655,9 @@ mod tests {
     fn a_real_copy_gives_every_picture() {
         let game = std::env::var_os("OMOIO_INFINITY_PS3").expect("OMOIO_INFINITY_PS3 names no copy of the game");
         let folder = std::env::temp_dir().join(format!("omoio-portraits-{}-infinity-real", std::process::id()));
-        assert_eq!(pictures(Path::new(&game), &folder, &mut |_, _| ()), Ok(CHARACTERS.len() + DISCS.len()));
+        let mut out = Output::new(&folder);
+        pictures(Path::new(&game), &mut out, &mut |_, _| ()).unwrap();
+        assert_eq!((out.count(), out.skipped().count()), (CHARACTERS.len() + DISCS.len(), 0));
         std::fs::remove_dir_all(folder).unwrap();
     }
 }

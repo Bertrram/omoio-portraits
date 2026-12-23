@@ -50,27 +50,31 @@ fn word(bytes: &[u8], at: usize) -> Option<usize> {
     bytes.get(at..at + 4).map(|b| u32::from_be_bytes(b.try_into().unwrap()) as usize)
 }
 
-/// Every picture in an unpacked stream.
-pub fn pictures(unpacked: &[u8]) -> Result<Vec<Picture<'_>>, String> {
+/// Every picture in an unpacked stream, in its order, `None` for one that
+/// doesn't read.
+pub fn pictures(unpacked: &[u8]) -> Result<Vec<Option<Picture<'_>>>, String> {
     let count = match (word(unpacked, 0), word(unpacked, 4)) {
         (Some(magic), Some(count)) if magic == RECORD as usize => count,
         _ => return Err(UNREADABLE.to_string()),
     };
     let mut at = 8;
-    let mut pictures = Vec::with_capacity(count);
+    let mut pictures = Vec::new();
     for _ in 0..count {
         let size = word(unpacked, at + 12).ok_or(UNREADABLE)?;
         let package = unpacked.get(at + RECORD_HEADER..at + RECORD_HEADER + size).ok_or(UNREADABLE)?;
-        if word(unpacked, at) != Some(RECORD as usize) || package.get(..PACKAGE.len()) != Some(PACKAGE) {
+        if word(unpacked, at) != Some(RECORD as usize) {
             return Err(UNREADABLE.to_string());
         }
-        pictures.push(picture(package).ok_or(UNREADABLE)?);
+        pictures.push(picture(package));
         at += RECORD_HEADER + size;
     }
     Ok(pictures)
 }
 
 fn picture(package: &[u8]) -> Option<Picture<'_>> {
+    if package.get(..PACKAGE.len()) != Some(PACKAGE) {
+        return None;
+    }
     let name_at = word(package, NAME_AT)?;
     let name_end = name_at + package.get(name_at..)?.iter().position(|&b| b == 0)?;
     let name = String::from_utf8_lossy(&package[name_at..name_end]).into_owned();
@@ -85,7 +89,8 @@ fn picture(package: &[u8]) -> Option<Picture<'_>> {
         format: package[texture],
         width: half(texture + 8)?,
         height: half(texture + 10)?,
-        pixels: package.get(PIXELS_AT..PIXELS_AT + size)?,
+        // A name is enough to say which picture is too short.
+        pixels: package.get(PIXELS_AT..PIXELS_AT + size).unwrap_or_default(),
     })
 }
 
@@ -136,11 +141,24 @@ pub(crate) mod tests {
         let first = package("eruptor_vs", 4, &[7; 16]);
         let second = package("elementiconfire", 8, &[9; 64]);
         let unpacked = stream(&[first, second]);
-        let read = pictures(&unpacked).unwrap();
+        let read: Vec<Picture> = pictures(&unpacked).unwrap().into_iter().flatten().collect();
         assert_eq!(read.len(), 2);
         assert_eq!((read[0].name.as_str(), read[0].format, read[0].width, read[0].height), ("eruptor_vs", DXT5, 4, 4));
         assert_eq!(read[0].pixels, &[7; 16]);
         assert_eq!((read[1].name.as_str(), read[1].width, read[1].pixels.len()), ("elementiconfire", 8, 64));
+    }
+
+    #[test]
+    fn a_damaged_picture_leaves_the_others() {
+        let mut nameless = package("eruptor_vs", 4, &[7; 16]);
+        nameless[NAME_AT..NAME_AT + 4].fill(0xff);
+        let mut cut = package("yeti_vs", 4, &[7; 16]);
+        cut[PIXELS_SIZE_AT..PIXELS_SIZE_AT + 4].copy_from_slice(&0x4000u32.to_be_bytes());
+        let unpacked = stream(&[nameless, cut, package("elementiconfire", 4, &[9; 16])]);
+        let read = pictures(&unpacked).unwrap();
+        assert!(read[0].is_none());
+        let named = |at: usize| read[at].as_ref().map(|picture: &Picture| (picture.name.as_str(), picture.pixels.len()));
+        assert_eq!((named(1), named(2)), (Some(("yeti_vs", 0)), Some(("elementiconfire", 16))));
     }
 
     #[test]

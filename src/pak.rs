@@ -264,6 +264,12 @@ impl PakFile {
         (self.packing == Packing::Stored).then_some((self.offset, self.size))
     }
 
+    /// Where the file starts in the archive, for tests to damage it there.
+    #[cfg(test)]
+    pub fn starts_at(&self) -> usize {
+        self.offset
+    }
+
     /// How the file is kept: as it is, deflated, packed with LZMA, or some
     /// other way, given by its number, which nothing here unpacks.
     pub fn packing(&self) -> String {
@@ -318,7 +324,7 @@ impl Pak<'_> {
                 Some((number & 0x8000_0000 != 0, number & 0x7fff_ffff))
             }
         };
-        let mut out = Vec::with_capacity(file.size);
+        let mut out = Vec::with_capacity(file.size.min(self.bytes.len()));
         for chunk in 0..file.size.div_ceil(CHUNK) {
             let (packed, sector) = start(chunk).ok_or_else(not_known)?;
             let at = file.offset + sector * self.align;
@@ -340,7 +346,7 @@ impl Pak<'_> {
     /// A packed file of an archive without chunk tables, Giants', chunk by
     /// chunk, each one that doesn't unpack taken as stored whole.
     fn read_trying(&self, file: &PakFile, unpack: Unpack) -> Result<Vec<u8>, String> {
-        let mut out = Vec::with_capacity(file.size);
+        let mut out = Vec::with_capacity(file.size.min(self.bytes.len()));
         let mut at = file.offset;
         while out.len() < file.size {
             let length = self
@@ -595,7 +601,7 @@ pub(crate) mod tests {
     /// A Giants archive laid out as the game's are, with `packed` packed in
     /// LZMA chunks, all but its second, which is left whole as a chunk that
     /// didn't shrink is, and `whole` stored as it is.
-    fn build_giants(packed: &[u8], whole: &[u8]) -> Vec<u8> {
+    pub(crate) fn build_giants(packed: &[u8], whole: &[u8]) -> Vec<u8> {
         let align = 0x800;
         let mut out = vec![0; GIANTS_DESCRIPTORS + 2 * 16];
         out[0..4].copy_from_slice(&MAGIC.to_le_bytes());
