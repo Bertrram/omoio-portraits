@@ -17,7 +17,7 @@ Dolphin's own tool copies them out of the disc. It decrypts nothing.
 
 ```
 omoio-portraits title <game.wua or game folder>
-omoio-portraits pictures <game.wua or game folder> <folder>
+omoio-portraits pictures <game.wua or game folder> <folder> [<language>]
 omoio-portraits survey <game.wua or game folder> [<word>]
 ```
 
@@ -64,6 +64,60 @@ the survey says. Long lists are cut short. Given a word, it prints only the
 entries whose names hold that word, all of them, with the names of the
 outside things each file points to, such as a toy's materials.
 
+### Upgrades
+
+From Spyro's Adventure on the Wii, Giants on the PS3 and Trap Team,
+`pictures` also writes what each character's upgrades are, as the game's own
+upgrade menu shows them: `upgrades.json`, and an icon for each in the folder
+`upgrades`. Trap Team knows the older figures too, swappers included, so its
+file has them all. The texts are in `<language>`, one of `en`, `fr`, `de`,
+`es`, `it`, `nl`, `da`, `sv`, `no`, `fi`, `pt` and `es-mx`, or in English
+when none is given or the game doesn't have it. Spyro's Adventure on the Wii
+has the first six.
+
+```json
+{"version":1,"characters":[
+{"id":9999,"language":"en",
+ "paths":[{"name":"First path","description":"What it is about"},
+          {"name":"Second path","description":"What it is about"}],
+ "upgrades":[
+  {"kind":"basic","order":1,"name":"A name","description":"Press {attack1} to do it",
+   "price":500,"icon":"upgrades/9999-1.png"},
+  {"kind":"path","path":2,"order":1,"name":"...","description":"...","price":1700,"icon":"..."},
+  {"kind":"soul_gem","order":1,"name":"...","description":"...","price":4000,"icon":"..."},
+  {"kind":"wow_pow","year":2012,"order":1,"name":"...","description":"...","price":5000,"icon":"..."}]}
+]}
+```
+
+- `version` is the format's. It goes up only when a program that reads the
+  old one would get the new one wrong. New fields may come without that.
+- `id` is the figure's number, the same for every variant. A swapper's top
+  and bottom are a character each. Dark Spyro and the first Legendary
+  figures have numbers of their own, and are there with the plain figure's
+  upgrades and icons.
+- `kind` is `basic`, `path`, `soul_gem` or `wow_pow`, and `order` the
+  upgrade's place among its kind, on its own path for `path`, from 1. A
+  character has four basic upgrades and three on each path, half a swapper
+  three and two.
+- `path` is 1 or 2, as in `paths`. A figure keeps the path it took as one
+  bit: 0 is path 1 and 1 is path 2.
+- `year` is the year of the figures that have the Wow Pow: 2012 for those
+  Giants made, 2013 SWAP Force's and 2014 Trap Team's.
+- `price` is the game's own in gold, before any discount. It is left out
+  when the game's list of prices isn't in the copy.
+- `icon` is the picture's path from the folder, up to 192 pixels wide. It is
+  left out when the game has none, as for two of Trap Team's Wow Pows, or one
+  that doesn't read. More than one character can have the same.
+- `{attack1}`, `{attack2}`, `{attack3}` and `{jump}` in a text are the
+  controller's buttons. A text may have several lines.
+
+A character that doesn't read whole isn't in the file. A copy without the
+characters' files, those in `character` and, for the prices,
+`permanent/global.bld`, gives the pictures and no `upgrades.json`. The
+number after `done` counts the figures' pictures only. Trap Team on the
+Wii U is read the same way as on the PS3, but that hasn't been tried with a
+real copy. The other games' upgrades aren't read yet.
+
 ### Skylanders Imaginators
 
 From Imaginators, a .wua of the Wii U version, it writes every toy its
@@ -94,9 +148,9 @@ to the square around its shape.
 A Wii disc is encrypted, so the Wii version is read from a copy of the
 game's files that Dolphin's own tool makes, `DolphinTool extract -g`: the
 `DATA` folder it writes, or the folder above it. Of the game's files only
-`files/misc/PvP_MainControl.arc`, `files/permanent/global.bld` and the
-magic items' archives in `files/item` are read, so a copy of just those
-does as well. It writes the same pictures as the PS3 version: each
+`files/misc/PvP_MainControl.arc`, `files/permanent/global.bld`, the
+magic items' archives in `files/item` and, for the upgrades,
+`files/character` are read, so a copy of just those does as well. It writes the same pictures as the PS3 version: each
 Skylander whole, as its versus screen shows them, set in a square and
 shrunk to 256 pixels, and the eight element symbols as white shapes, each
 cut to the square around its shape. It also writes every magic item (ids

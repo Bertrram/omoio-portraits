@@ -5,7 +5,7 @@
 //! ways:
 //!
 //!     omoio-portraits title <game.wua or game folder>
-//!     omoio-portraits pictures <game.wua or game folder> <folder>
+//!     omoio-portraits pictures <game.wua or game folder> <folder> [<language>]
 //!
 //! `title` prints `title <title id>`, so Omoio can tell which game a .wua
 //! or a PS3 game folder is. `pictures` writes one PNG per figure into the
@@ -46,6 +46,9 @@
 //! From LEGO Dimensions, a PS3 game folder, it writes the picture of each
 //! minifigure and vehicle its character wheel shows, named by the number on
 //! the toy, `<number>.png` (see `dimensions`).
+//! From Spyro's Adventure on the Wii, Giants and Trap Team it also writes
+//! each character's upgrades, `upgrades.json`, and their icons, in the
+//! folder `upgrades` (see `upgrades`).
 //! Nothing is downloaded: every picture comes from the user's own files.
 //!
 //! A third way is for working out a game that isn't known yet:
@@ -55,6 +58,7 @@
 //! prints what a reader of its pictures would need to know and writes
 //! nothing (see `survey`).
 
+mod copy;
 mod dimensions;
 mod dxt5;
 mod gx;
@@ -66,6 +70,7 @@ mod pak;
 mod strm;
 mod survey;
 mod toys;
+mod upgrades;
 mod wua;
 
 use std::collections::{HashMap, HashSet};
@@ -259,18 +264,22 @@ const DXT5_TILED: u32 = 0x98cb_2a65;
 /// DXT5 as Giants keeps it on the PS3, by the hashes of "dxt5_tile_big_ps3"
 /// and "dxt5_big_ps3": in both the blocks are in rows, as on a PC.
 const DXT5_PS3: [u32; 2] = [0x942d_575f, 0xf8bb_b422];
+/// DXT1 in rows, by the hash of "dxt1_big_ps3": most of the pictures of
+/// swappers' upgrades in Trap Team.
+const DXT1_PS3: u32 = 0x07c8_b5f6;
 
 fn dxt5(format: u32) -> bool {
     format == DXT5_TILED || DXT5_PS3.contains(&format)
 }
 
-const USAGE: &str = "Usage: omoio-portraits title <game.wua or game folder>\n       omoio-portraits pictures <game.wua or game folder> <folder>\n       omoio-portraits survey <game.wua or game folder> [<word>]";
+const USAGE: &str = "Usage: omoio-portraits title <game.wua or game folder>\n       omoio-portraits pictures <game.wua or game folder> <folder> [<language>]\n       omoio-portraits survey <game.wua or game folder> [<word>]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
         ["title", game] => title(Path::new(game)).map(|id| println!("title {id}")),
-        ["pictures", game, folder] => pictures(Path::new(game), Path::new(folder)).map(|n| println!("done {n}")),
+        ["pictures", game, folder] => pictures(Path::new(game), Path::new(folder), None).map(|n| println!("done {n}")),
+        ["pictures", game, folder, language] => pictures(Path::new(game), Path::new(folder), Some(language)).map(|n| println!("done {n}")),
         ["survey", game] => survey::survey(Path::new(game), None).map(|report| print!("{report}")),
         ["survey", game, word] => survey::survey(Path::new(game), Some(word)).map(|report| print!("{report}")),
         _ => {
@@ -392,7 +401,7 @@ fn textures<'a>(archive: &'a pak::Pak) -> Vec<&'a pak::PakFile> {
 /// archive. Disney Infinity, whose archives are named like none of these,
 /// and LEGO Dimensions, which keeps none of these files, are told by their
 /// title ids.
-fn pictures(game: &Path, folder: &Path) -> Result<usize, String> {
+fn pictures(game: &Path, folder: &Path, language: Option<&str>) -> Result<usize, String> {
     if let Some(bytes) = data_file(game, PORTRAITS)? {
         return swap_force(game, &bytes, folder);
     }
@@ -405,10 +414,10 @@ fn pictures(game: &Path, folder: &Path) -> Result<usize, String> {
     // Trap Team on the PS3 has a Collection screen archive named like
     // Giants', so it is told by its Villain Vault first.
     if data_file(game, VILLAIN_VAULT)?.is_some() {
-        return trap_team(game, folder);
+        return trap_team(game, folder, language);
     }
     if let Some(bytes) = game_file(game, GIANTS)? {
-        return giants(game, &bytes, folder);
+        return giants(game, &bytes, folder, language);
     }
     if let Some(bytes) = game_file(game, SPYROS_ADVENTURE)? {
         return spyros_adventure(&bytes, folder);
@@ -420,7 +429,7 @@ fn pictures(game: &Path, folder: &Path) -> Result<usize, String> {
         return dimensions::pictures(game, folder, &mut |done, of| println!("progress {done} {of}"));
     }
     match wii_file(game, SPYROS_ADVENTURE_WII) {
-        Some(bytes) => spyros_adventure_wii(game, &bytes, folder),
+        Some(bytes) => spyros_adventure_wii(game, &bytes, folder, language),
         None => Err(NOT_KNOWN_GAME.to_string()),
     }
 }
@@ -620,7 +629,7 @@ fn spyros_adventure(bytes: &[u8], folder: &Path) -> Result<usize, String> {
         let blocks = picture.pixels.get(..width * height).ok_or("A picture in the game is shorter than its size says.")?;
         let mut rgba = dxt5::decode(&strm::blocks(blocks), width, height);
         if let Some(id) = figure {
-            let small = shrink(&rgba, width, height, PORTRAIT_SIDE);
+            let small = shrink(&rgba, (width, height), (PORTRAIT_SIDE, PORTRAIT_SIDE));
             write(&folder.join(format!("{id}-0000.png")), PORTRAIT_SIDE, PORTRAIT_SIDE, &small)?;
         } else if let Some(id) = toy {
             without_mark(&mut rgba, width, height);
@@ -652,12 +661,14 @@ fn without_mark(rgba: &mut [u8], width: usize, height: usize) {
 /// Spyro's Adventure on the Wii: each Skylander as its versus screen shows
 /// them, set in a square and shrunk to the size the PS3 version's are
 /// written at, the element symbols, and the magic items and adventure packs.
-fn spyros_adventure_wii(game: &Path, bytes: &[u8], folder: &Path) -> Result<usize, String> {
+fn spyros_adventure_wii(game: &Path, bytes: &[u8], folder: &Path, language: Option<&str>) -> Result<usize, String> {
     let archive = pak::open(bytes)?;
     let versus: Vec<_> = archive.files.iter().filter_map(|file| names::spyros_adventure_wii(&file.name).map(|id| (file, id))).collect();
     std::fs::create_dir_all(folder).map_err(|_| "Couldn't make the folder for the pictures.".to_string())?;
-    // The element symbols and the toys come last, a step each.
-    let steps = versus.len() + 2;
+    // The element symbols and the toys come next, a step each, then the
+    // upgrades, a step for each character.
+    let characters = upgrades::Characters::find(game, &upgrades::SPYROS_ADVENTURE_WII);
+    let steps = versus.len() + 2 + count(&characters);
     let mut written = 0;
     for (done, (file, id)) in versus.iter().enumerate() {
         println!("progress {done} {steps}");
@@ -666,7 +677,7 @@ fn spyros_adventure_wii(game: &Path, bytes: &[u8], folder: &Path) -> Result<usiz
             continue;
         };
         let side = picture.width.max(picture.height);
-        let small = shrink(&squared(&rgba, picture.width, picture.height), side, side, PORTRAIT_SIDE);
+        let small = shrink(&squared(&rgba, picture.width, picture.height), (side, side), (PORTRAIT_SIDE, PORTRAIT_SIDE));
         write(&folder.join(format!("{id}-0000.png")), PORTRAIT_SIDE, PORTRAIT_SIDE, &small)?;
         written += 1;
     }
@@ -674,7 +685,7 @@ fn spyros_adventure_wii(game: &Path, bytes: &[u8], folder: &Path) -> Result<usiz
     written += wii_symbols(game, folder)?;
     println!("progress {} {steps}", versus.len() + 1);
     written += wii_toys(game, folder)?;
-    println!("progress {steps} {steps}");
+    write_upgrades(characters, folder, language, versus.len() + 2, steps)?;
     Ok(written)
 }
 
@@ -751,13 +762,13 @@ fn around_shape(rgba: &[u8], width: usize, height: usize) -> (Vec<u8>, usize) {
 
 /// One of the Wii's pictures as RGBA, top row first, its alpha taken from
 /// the picture kept for it: a grey one, whose green has the most bits of
-/// the three. `None` for a picture not in CMPR, or shorter than its size
-/// says.
+/// the three. `None` for a picture not in CMPR, without a width or a height,
+/// or shorter than its size says.
 fn wii_upright(picture: &igz::Picture) -> Option<Vec<u8>> {
-    if picture.format != CMPR {
+    let (width, height) = (picture.width, picture.height);
+    if picture.format != CMPR || width == 0 || height == 0 {
         return None;
     }
-    let (width, height) = (picture.width, picture.height);
     let mut rgba = gx::decode(&picture.pixels, width, height)?;
     if let Some(alpha) = &picture.alpha {
         let alpha = gx::decode(alpha, width, height)?;
@@ -811,7 +822,7 @@ fn swap_force(game: &Path, bytes: &[u8], folder: &Path) -> Result<usize, String>
     Ok(written)
 }
 
-fn trap_team(game: &Path, folder: &Path) -> Result<usize, String> {
+fn trap_team(game: &Path, folder: &Path, language: Option<&str>) -> Result<usize, String> {
     let mut archives = Vec::new();
     for inside in TRAP_TEAM {
         archives.push(data_file(game, inside)?.ok_or(NOT_KNOWN_GAME)?);
@@ -826,7 +837,9 @@ fn trap_team(game: &Path, folder: &Path) -> Result<usize, String> {
         })
         .collect();
     std::fs::create_dir_all(folder).map_err(|_| "Couldn't make the folder for the pictures.".to_string())?;
-    let steps = wanted.len();
+    // The upgrades come last, a step for each character.
+    let characters = upgrades::Characters::find(game, &upgrades::TRAP_TEAM);
+    let steps = wanted.len() + count(&characters);
     let mut written = 0;
     for (done, (archive, file, name)) in wanted.iter().enumerate() {
         println!("progress {done} {steps}");
@@ -842,15 +855,17 @@ fn trap_team(game: &Path, folder: &Path) -> Result<usize, String> {
             written += 1;
         }
     }
-    println!("progress {steps} {steps}");
+    write_upgrades(characters, folder, language, wanted.len(), steps)?;
     Ok(written)
 }
 
-fn giants(game: &Path, bytes: &[u8], folder: &Path) -> Result<usize, String> {
+fn giants(game: &Path, bytes: &[u8], folder: &Path, language: Option<&str>) -> Result<usize, String> {
     let pictures = screen_pictures(bytes)?;
     std::fs::create_dir_all(folder).map_err(|_| "Couldn't make the folder for the pictures.".to_string())?;
-    // The element symbols and the Giant badge come last, a step each.
-    let steps = pictures.len() + 2;
+    // The element symbols and the Giant badge come next, a step each, then
+    // the upgrades, a step for each character.
+    let characters = upgrades::Characters::find(game, &upgrades::GIANTS);
+    let steps = pictures.len() + 2 + count(&characters);
     let mut written = 0;
     for (done, picture) in pictures.iter().enumerate() {
         println!("progress {done} {steps}");
@@ -867,8 +882,27 @@ fn giants(game: &Path, bytes: &[u8], folder: &Path) -> Result<usize, String> {
     written += giants_symbols(game, folder)?;
     println!("progress {} {steps}", pictures.len() + 1);
     written += giant_badge(game, folder)?;
-    println!("progress {steps} {steps}");
+    write_upgrades(characters, folder, language, pictures.len() + 2, steps)?;
     Ok(written)
+}
+
+fn count(characters: &Option<upgrades::Characters>) -> usize {
+    characters.as_ref().map_or(0, upgrades::Characters::count)
+}
+
+/// The characters' upgrades, after the first `done` of `steps` steps. They
+/// aren't counted in what `pictures` says it wrote, which is the figures'
+/// pictures and symbols.
+fn write_upgrades(characters: Option<upgrades::Characters>, folder: &Path, language: Option<&str>, done: usize, steps: usize) -> Result<(), String> {
+    let mut at = done;
+    println!("progress {at} {steps}");
+    if let Some(characters) = characters {
+        characters.write(folder, language, &mut || {
+            at += 1;
+            println!("progress {at} {steps}");
+        })?;
+    }
+    Ok(())
 }
 
 /// The pictures of the screen one of Giants' archives holds, or one of
@@ -934,25 +968,25 @@ fn giant_badge(game: &Path, folder: &Path) -> Result<usize, String> {
         let Some(badge) = found else {
             continue;
         };
-        let small = shrink(&upright(badge)?, badge.width, badge.height, BADGE_SIDE);
+        let small = shrink(&upright(badge)?, (badge.width, badge.height), (BADGE_SIDE, BADGE_SIDE));
         write(&folder.join("class-giant.png"), BADGE_SIDE, BADGE_SIDE, &small)?;
         return Ok(1);
     }
     Ok(0)
 }
 
-/// A picture shrunk to `side` pixels square, each pixel the average of the
-/// ones it covers. Colour is weighted by alpha, so the clear pixels around
+/// A picture shrunk to another size, each pixel the average of the ones it
+/// covers. Colour is weighted by alpha, so the clear pixels around
 /// a shape don't darken its edge.
-fn shrink(rgba: &[u8], width: usize, height: usize, side: usize) -> Vec<u8> {
-    let span = |at: usize, whole: usize| {
-        let start = at * whole / side;
-        start..((at + 1) * whole / side).max(start + 1)
+fn shrink(rgba: &[u8], (width, height): (usize, usize), (wide, high): (usize, usize)) -> Vec<u8> {
+    let span = |at: usize, whole: usize, of: usize| {
+        let start = at * whole / of;
+        start..((at + 1) * whole / of).max(start + 1)
     };
-    let mut out = Vec::with_capacity(side * side * 4);
-    for y in 0..side {
-        for x in 0..side {
-            let (rows, columns) = (span(y, height), span(x, width));
+    let mut out = Vec::with_capacity(wide * high * 4);
+    for y in 0..high {
+        for x in 0..wide {
+            let (rows, columns) = (span(y, height, high), span(x, width, wide));
             let count = (rows.len() * columns.len()) as u64;
             let mut sum = [0u64; 4];
             for row in rows {
@@ -1066,16 +1100,21 @@ fn badge_cover(x: usize, y: usize) -> u32 {
 /// A picture's pixels as RGBA, top row first.
 fn upright(picture: &igz::Picture) -> Result<Vec<u8>, String> {
     let (width, height) = (picture.width, picture.height);
+    if width == 0 || height == 0 {
+        return Err("A picture in the game has no width or no height.".to_string());
+    }
     // A side that isn't a multiple of 4 is stored as whole blocks; the
     // pixels past it are cut off once decoded. Trap Team's villains are 171.
     let (wide, high) = (width.div_ceil(4), height.div_ceil(4));
     let blocks = if picture.format == DXT5_TILED {
         gx2::untile(&picture.pixels, wide, high)
     } else {
-        picture.pixels.get(..wide * high * 16).map(<[u8]>::to_vec)
+        let block = if picture.format == DXT1_PS3 { dxt5::DXT1_BLOCK_BYTES } else { dxt5::BLOCK_BYTES };
+        picture.pixels.get(..wide * high * block).map(<[u8]>::to_vec)
     }
     .ok_or("A picture in the game is shorter than its size says.")?;
-    let rows = dxt5::decode(&blocks, wide * 4, high * 4);
+    let decode = if picture.format == DXT1_PS3 { dxt5::decode_dxt1 } else { dxt5::decode };
+    let rows = decode(&blocks, wide * 4, high * 4);
     // The game keeps its pictures bottom row first.
     Ok(rows.chunks(wide * 16).take(height).rev().flat_map(|row| &row[..width * 4]).copied().collect())
 }
@@ -1130,7 +1169,7 @@ mod tests {
         .concat()
         .concat();
         let top = [150, 0, 0, 128, 0, 255, 0, 255];
-        assert_eq!(shrink(&rows, 4, 4, 2), [top, [0; 8]].concat());
+        assert_eq!(shrink(&rows, (4, 4), (2, 2)), [top, [0; 8]].concat());
     }
 
     /// A PARAM.SFO holding `entries`, laid out as a PS3 game's.
@@ -1243,7 +1282,7 @@ mod tests {
             std::fs::write(game.join("content/archives").join(name), bytes).unwrap();
         }
         let folder = game.join("pictures");
-        assert_eq!(pictures(&game, &folder), Ok(6));
+        assert_eq!(pictures(&game, &folder, None), Ok(6));
         let mut written: Vec<String> = std::fs::read_dir(&folder).unwrap().map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned()).collect();
         written.sort();
         assert_eq!(written, ["601-0000.png", "601-5000.png", "601-5100.png", "class-knight.png", "class-sensei.png", "element-kaos.png"]);
@@ -1304,7 +1343,7 @@ mod tests {
             std::fs::write(game.join("content/archives").join(name), bytes).unwrap();
         }
         let folder = game.join("pictures");
-        assert_eq!(pictures(&game, &folder), Ok(7));
+        assert_eq!(pictures(&game, &folder, None), Ok(7));
         let mut written: Vec<String> = std::fs::read_dir(&folder).unwrap().map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned()).collect();
         written.sort();
         assert_eq!(written, ["3413-0000.png", "3413-4403.png", "3413-4503.png", "class-supercharger.png", "element-air.png", "element-water.png", "terrain-sea.png"]);
@@ -1378,7 +1417,7 @@ mod tests {
         }
         // Omoio gives the folder Dolphin's own tool wrote, DATA.
         let folder = game.join("pictures");
-        assert_eq!(pictures(&game.join("DATA"), &folder), Ok(3));
+        assert_eq!(pictures(&game.join("DATA"), &folder, None), Ok(3));
         let mut written: Vec<String> = std::fs::read_dir(&folder).unwrap().map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned()).collect();
         written.sort();
         assert_eq!(written, ["16-0000.png", "205-0000.png", "element-fire.png"]);
@@ -1405,7 +1444,7 @@ mod tests {
         assert!(shield.chunks_exact(4).all(|pixel| pixel == [0, 0, 255, 255]));
         // The folder above DATA does as well.
         std::fs::remove_dir_all(&folder).unwrap();
-        assert_eq!(pictures(&game, &folder), Ok(3));
+        assert_eq!(pictures(&game, &folder, None), Ok(3));
         std::fs::remove_dir_all(game).unwrap();
     }
 
@@ -1431,7 +1470,7 @@ mod tests {
         std::fs::create_dir_all(game.join("PS3_GAME/USRDIR")).unwrap();
         std::fs::write(game.join("PS3_GAME/USRDIR/uigameimage.str"), file).unwrap();
         let folder = game.join("pictures");
-        assert_eq!(pictures(&game, &folder), Ok(1));
+        assert_eq!(pictures(&game, &folder, None), Ok(1));
         let written: Vec<String> = std::fs::read_dir(&folder).unwrap().map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned()).collect();
         assert_eq!(written, ["202-0000.png"]);
         // Without its mark it is cut to the block that shows.
