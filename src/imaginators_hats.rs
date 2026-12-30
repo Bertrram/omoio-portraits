@@ -378,6 +378,10 @@ fn part(objects: &Objects, call: usize, transform: Option<&Matrix>, look: Look) 
     let format = objects.object(corners, BUFFER_FORMAT)?;
     let stride = objects.word(format, FORMAT_STRIDE)? as usize;
     let bytes = objects.numbered_block(corners, BUFFER_BYTES)?;
+    // A damaged count of corners that take no room would fill the memory.
+    if count > bytes.len().checked_div(stride)? {
+        return None;
+    }
     let at = |(what, kept): (u8, u8)| {
         let elements = objects.block(format, FORMAT_ELEMENTS)?;
         let element = elements.chunks_exact(ELEMENT).find(|element| (element[4], element[0], element[5]) == (what, kept, 0))?;
@@ -833,6 +837,32 @@ mod tests {
         assert_eq!(parts[2].places[1], [0.0, 2.0, 0.0]);
         assert_eq!([0, 1, 2].map(|part: usize| parts[part].look.cover), [Cover::Solid, Cover::Holes, Cover::Light]);
         assert!(model(&archives, "b_hatData").is_none());
+    }
+
+    #[test]
+    fn a_damaged_model_or_material_is_no_more_than_a_hat_without_a_picture() {
+        let mut path = Build::new();
+        let name = path.text("models:\\ActorProps\\Hats\\A_Hat.igb");
+        path.object(HAT, 0x10, &[(HAT_MODEL, name)]);
+        let files = [path.finish(), squares(&[("plain", 0), ("light", 2)]), materials()];
+        let shared = build_chunked(0x0b, &[("out/textures/a_picture.igz", &build_picture(8, &[0; 1024]))]);
+        let shared = pak::open(&shared).unwrap();
+        let read = |[path, model_file, materials]: &[Vec<u8>; 3]| {
+            let own = build_chunked(0x0b, &[("out/a_hatData.igz", path), ("out/a_hat.igz", model_file), ("out/a_materials.igz", materials)]);
+            model(&[&pak::open(&own).unwrap(), &shared], "a_hatData")
+        };
+        assert!(read(&files).is_some());
+        for damaged in 0..files.len() {
+            for at in (0..files[damaged].len()).step_by(4) {
+                for wrong in [0, 0xff] {
+                    let mut files = files.clone();
+                    files[damaged][at..].iter_mut().take(4).for_each(|byte| *byte = wrong);
+                    if let Some(parts) = read(&files) {
+                        assert!(parts.iter().all(|part| part.triangles.iter().flatten().all(|&corner| usize::from(corner) < part.places.len())));
+                    }
+                }
+            }
+        }
     }
 
     #[test]

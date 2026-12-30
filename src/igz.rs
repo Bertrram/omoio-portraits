@@ -306,7 +306,7 @@ impl<'a> Objects<'a> {
                 MEMORY => objects.memory = body,
                 _ => {}
             }
-            at += length;
+            at = next_table(at, length)?;
         }
         for start in starts {
             let start = objects.at(u32::try_from(start).ok()?)?;
@@ -358,7 +358,7 @@ impl<'a> Objects<'a> {
                 OBJECT_STARTS => starts = packed_numbers(body, count)?,
                 _ => {}
             }
-            at += length;
+            at = next_table(at, length)?;
         }
         let mut pointer = 0u32;
         for fours in starts {
@@ -628,6 +628,12 @@ fn packed_numbers(packed: &[u8], count: usize) -> Option<Vec<usize>> {
         .collect()
 }
 
+/// Where the table after this one starts. One without a length is damage, and
+/// a damaged count of tables would read it billions of times.
+fn next_table(at: usize, length: usize) -> Option<usize> {
+    (length > 0).then_some(at + length)
+}
+
 /// Where a picture keeps its size, its pixel format and its pixels.
 fn picture_fields(version: u32) -> (usize, usize, usize) {
     match version {
@@ -662,7 +668,7 @@ pub fn screen(bytes: &[u8]) -> Option<Vec<Picture>> {
             if be32(bytes, at)? == number {
                 return Some((at + be32(bytes, at + 20)? as usize, be32(bytes, at + 12)? as usize));
             }
-            at += be32(bytes, at + 16)? as usize;
+            at = next_table(at, be32(bytes, at + 16)? as usize)?;
         }
         None
     };
