@@ -127,9 +127,9 @@ real copy. The other games' upgrades aren't read yet.
 
 ### Hats
 
-From the same three games `pictures` writes what each hat does for the
-Skylander wearing it, `hats.json`. The names are in the language asked for,
-or in English.
+From the same three games, and from Imaginators, `pictures` writes what each
+hat does for the Skylander wearing it, `hats.json`. The names are in the
+language asked for, or in English.
 
 ```json
 {"version":1,"language":"en","hats":[
@@ -143,16 +143,20 @@ or in English.
   else than the game they came from.
 - `stat` is `critical`, `armor`, `speed` or `elemental`, always in that order
   and whatever the language, and `amount` what the hat adds to it. A hat that
-  adds nothing has no bonuses. No hat in these games adds health.
+  adds nothing has no bonuses.
+- `more`, of the same shape, is only in Imaginators' file, for the hats that add
+  to a stat the older games' hats don't: `health`, or `critical_damage`, how
+  much harder a critical hit is. `bonuses` is left out for a hat that adds
+  only to those, so what an older game says it adds isn't taken away.
 
-The numbers are the ones the game adds up, from its start-up script. For a
-few hats its shop says something else. The hats are read from two files,
-`permanent/global.bld` and `character/init_setup.bld`, which on the Wii is
-`misc/Init_Setup.bld`. A copy without them, or whose hats don't read, gives
-the pictures and no `hats.json`. Spyro's Adventure on the Wii has 45 hats,
-Giants 89 and Trap Team 242, those of the games before it among them. Trap
-Team on the Wii U is read the same way as on the PS3, but that hasn't been
-tried with a real copy.
+In those three the numbers are the ones the game adds up, from its start-up
+script. For a few hats its shop says something else. The hats are read from
+two files, `permanent/global.bld` and `character/init_setup.bld`, which on
+the Wii is `misc/Init_Setup.bld`. A copy without them, or whose hats don't
+read, gives the pictures and no `hats.json`. Spyro's Adventure on the Wii has
+45 hats, Giants 89 and Trap Team 242, those of the games before it among
+them. Trap Team on the Wii U is read the same way as on the PS3, but that
+hasn't been tried with a real copy.
 
 It also writes a picture of each of those hats, `hats/<id>.png`: 256 pixels
 square, the hat in the middle on a clear ground. The games have a flat
@@ -171,8 +175,19 @@ A hat whose model doesn't read is named with the damaged pictures, as
 `skipped hats <why>`, says so. The hats' pictures aren't counted in
 `done <written>`, as the upgrades' icons aren't. A copy without the models
 gives `hats.json` and no pictures of the hats. Trap Team on the Wii U may keep
-its models another way, which hasn't been seen, and SWAP Force's,
-SuperChargers' and Imaginators' hats aren't read yet.
+its models another way, which hasn't been seen, and SWAP Force's and
+SuperChargers' hats aren't read yet.
+
+Imaginators has 266 hats figures can wear, those of the older games and of
+SuperChargers among them, by the same numbers. They are in its own list of
+what can be collected, `LooseData/CollectibleTrackers.igz` in
+`archives/permanent.pak`, with what each adds, and their names in the
+language files beside it. Each hat's model is in an archive of its own that
+the list names, `archives/<file>.pak`, and is drawn the same way, with a part
+that moves where it starts. Only the Storm Hat, the cloud of particles, has
+no picture and is named as skipped. The headgear the game has for created
+characters isn't read, as no figure keeps a number for it. This was worked
+out from the game's files, 30 December 2026.
 
 ### Skylanders Imaginators
 

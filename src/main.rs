@@ -72,6 +72,7 @@ mod gx2;
 mod hat_pictures;
 mod hats;
 mod igz;
+mod imaginators_hats;
 mod infinity;
 mod names;
 mod output;
@@ -455,7 +456,7 @@ fn read_game(game: &Path, out: &mut Output, language: Option<&str>) -> Result<()
     }
     if let Some(bytes) = data_file(game, COLLECTION)? {
         if title(game).is_ok_and(|id| is_imaginators(&id)) {
-            return imaginators(game, &bytes, out);
+            return imaginators(game, &bytes, out, language);
         }
         return superchargers(game, &bytes, out);
     }
@@ -514,13 +515,16 @@ fn superchargers(game: &Path, collection: &[u8], out: &mut Output) -> Result<(),
     Ok(())
 }
 
-fn imaginators(game: &Path, collection: &[u8], out: &mut Output) -> Result<(), String> {
+fn imaginators(game: &Path, collection: &[u8], out: &mut Output, language: Option<&str>) -> Result<(), String> {
     let collection = pak::open(collection)?;
     let toy_data = data_file(game, IMAGINATORS_SYMBOLS)?.ok_or(NOT_KNOWN_GAME)?;
     let toy_data = pak::open(&toy_data)?;
-    // The element symbols, the badges and the classes come last, a step each.
-    let steps = toy_pictures(&collection, &toy_data, &toys::IMAGINATORS, out, 3)?;
-    let done = steps - 3;
+    let hats = imaginators_hats::Hats::find(game, &toy_data, language);
+    let count = hats.as_ref().map_or(0, imaginators_hats::Hats::count);
+    // The element symbols, the badges and the classes come after the toys, a
+    // step each, and then the hats.
+    let steps = toy_pictures(&collection, &toy_data, &toys::IMAGINATORS, out, 3 + count)?;
+    let done = steps - 3 - count;
     for element in IMAGINATORS_ELEMENTS {
         let name = format!("!MenuComponents!ElementIcon_{}2`tga", capitalised(element));
         write_symbol(&toy_data, &name, out, &format!("element-{element}"), white_without_glow)?;
@@ -537,7 +541,10 @@ fn imaginators(game: &Path, collection: &[u8], out: &mut Output) -> Result<(), S
             write_symbol(&icons, name, out, class, make_white)?;
         }
     }
-    println!("progress {steps} {steps}");
+    println!("progress {} {steps}", done + 3);
+    if let Some(hats) = hats {
+        hats.write(out, &counted(done + 3, steps))?;
+    }
     Ok(())
 }
 
@@ -976,14 +983,20 @@ fn count(characters: &Option<upgrades::Characters>) -> usize {
 fn write_hats(hats: hats::Hats, out: &mut Output, done: usize, steps: usize) -> Result<usize, String> {
     let after = done + hats.count();
     println!("progress {done} {steps}");
+    hats.write(out, &counted(done, steps))?;
+    Ok(after)
+}
+
+/// Prints the progress a step further each time it is called, whichever
+/// thread calls it.
+fn counted(done: usize, steps: usize) -> impl Fn() + Sync {
     let at = std::sync::Mutex::new(done);
-    hats.write(out, &|| {
+    move || {
         if let Ok(mut at) = at.lock() {
             *at += 1;
             println!("progress {at} {steps}");
         }
-    })?;
-    Ok(after)
+    }
 }
 
 /// The characters' upgrades, after the first `done` of `steps` steps. They
