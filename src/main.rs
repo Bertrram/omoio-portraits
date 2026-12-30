@@ -51,6 +51,8 @@
 //! From Spyro's Adventure on the Wii, Giants and Trap Team it also writes
 //! each character's upgrades, `upgrades.json`, and their icons, in the
 //! folder `upgrades` (see `upgrades`).
+//! From the same three it writes what each hat does, `hats.json` (see
+//! `hats`).
 //! Nothing is downloaded: every picture comes from the user's own files.
 //!
 //! A third way is for working out a game that isn't known yet:
@@ -65,6 +67,7 @@ mod dimensions;
 mod dxt5;
 mod gx;
 mod gx2;
+mod hats;
 mod igz;
 mod infinity;
 mod names;
@@ -751,6 +754,7 @@ fn spyros_adventure_wii(game: &Path, bytes: &[u8], out: &mut Output, language: O
     wii_symbols(game, out)?;
     println!("progress {} {steps}", versus.len() + 1);
     wii_toys(game, out)?;
+    hats::write(game, &hats::SPYROS_ADVENTURE_WII, out.folder(), language)?;
     write_upgrades(characters, out.folder(), language, versus.len() + 2, steps)
 }
 
@@ -913,6 +917,7 @@ fn trap_team(game: &Path, out: &mut Output, language: Option<&str>) -> Result<()
         let names: Vec<String> = std::iter::once(name.clone()).chain(names::trap_team_bottom(name)).collect();
         out.add_same(&names, shown_file(archive, file))?;
     }
+    hats::write(game, &hats::TRAP_TEAM, out.folder(), language)?;
     write_upgrades(characters, out.folder(), language, wanted.len(), steps)
 }
 
@@ -933,6 +938,7 @@ fn giants(game: &Path, bytes: &[u8], out: &mut Output, language: Option<&str>) -
     giants_symbols(game, out)?;
     println!("progress {} {steps}", pictures.len() + 1);
     giant_badge(game, out)?;
+    hats::write(game, &hats::GIANTS, out.folder(), language)?;
     write_upgrades(characters, out.folder(), language, pictures.len() + 2, steps)
 }
 

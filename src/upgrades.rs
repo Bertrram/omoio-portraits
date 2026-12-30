@@ -46,7 +46,7 @@ const ICON_WIDE: usize = 192;
 
 /// The languages the games have, as Omoio asks for them and as they name
 /// their files. Spyro's Adventure on the Wii has the first six.
-const LANGUAGES: [(&str, &str); 12] = [
+pub const LANGUAGES: [(&str, &str); 12] = [
     ("en", "ENGLISH"),
     ("fr", "FRENCH"),
     ("de", "GERMAN"),
@@ -60,20 +60,20 @@ const LANGUAGES: [(&str, &str); 12] = [
     ("pt", "PORTUGUESE"),
     ("es-mx", "HISPANIC"),
 ];
-const ENGLISH: &str = "en";
+pub const ENGLISH: &str = "en";
 
-const PARAMETER: &str = "OpMacroParameter";
-const PARAMETER_NAME: usize = 0x1c;
-const PARAMETER_VALUE: usize = 0x30;
-const PARAMETER_MACRO: usize = 0x38;
+pub const PARAMETER: &str = "OpMacroParameter";
+pub const PARAMETER_NAME: usize = 0x1c;
+pub const PARAMETER_VALUE: usize = 0x30;
+pub const PARAMETER_MACRO: usize = 0x38;
 const STACK: &str = "RHSReferenceStack";
 const STACK_LIST: usize = 0x14;
-const SET: &str = "ScriptSet";
-const SET_LIST: usize = 0x18;
-const TEXT: &str = "StringInfo";
+pub const SET: &str = "ScriptSet";
+pub const SET_LIST: usize = 0x18;
+pub const TEXT: &str = "StringInfo";
 const SPRITE: &str = "tfbSpriteInfo";
 const SPRITE_SOURCE: &str = "AnimatableTextureDataInfo";
-const SCRIPT: &str = "level.bld";
+pub const SCRIPT: &str = "level.bld";
 const TEXTS_START: usize = 4;
 /// Files numbered like a character's that never are one: Trap Team's music
 /// for each figure, and the scenes of its levels.
@@ -225,16 +225,7 @@ impl Characters {
     /// of a disc image for an older version of this program.
     pub fn find(path: &Path, game: &'static Game) -> Option<Self> {
         let copy = Copy::open(path).ok()?;
-        let mut files = HashMap::new();
-        for (index, (path, _)) in copy.files.iter().enumerate() {
-            let inside = match game.root {
-                "" => super::ROOTS.iter().find_map(|root| path.split_once(root)),
-                root => path.split_once(root),
-            };
-            if let Some((_, inside)) = inside {
-                files.insert(inside.to_ascii_lowercase(), index);
-            }
-        }
+        let files = by_path(&copy, game.root);
         let mut stems: BTreeMap<u16, Vec<String>> = BTreeMap::new();
         for path in files.keys() {
             let Some(stem) = path.strip_prefix("character/").and_then(|name| name.strip_suffix(".bld")) else {
@@ -475,14 +466,24 @@ impl Lists {
     }
 }
 
+/// Where each of the game's files is in `copy`, by its path in lower case
+/// from `root`, or from either of `ROOTS` for a game on both consoles.
+pub fn by_path(copy: &Copy, root: &str) -> HashMap<String, usize> {
+    let inside = |path: &str| match root {
+        "" => super::ROOTS.iter().find_map(|root| path.split_once(root)).map(|(_, inside)| inside.to_ascii_lowercase()),
+        root => path.split_once(root).map(|(_, inside)| inside.to_ascii_lowercase()),
+    };
+    copy.files.iter().enumerate().filter_map(|(index, (path, _))| Some((inside(path)?, index))).collect()
+}
+
 /// A file of an archive by the end of its name.
-fn entry(pak: &pak::Pak, name: &str) -> Option<Vec<u8>> {
+pub fn entry(pak: &pak::Pak, name: &str) -> Option<Vec<u8>> {
     let file = pak.files.iter().find(|file| file.name.rsplit(['/', '\\']).next() == Some(name))?;
     pak.read(file).ok()
 }
 
 /// The texts of a language file.
-fn texts(bytes: &[u8]) -> Option<Vec<String>> {
+pub fn texts(bytes: &[u8]) -> Option<Vec<String>> {
     let section = igz::Objects::scripts(bytes)?.last_section()?.get(TEXTS_START..)?;
     let letters: Vec<u16> = section.chunks_exact(2).map(|pair| u16::from_be_bytes([pair[0], pair[1]])).collect();
     // Every text ends with a zero, so nothing follows the last one.
@@ -596,7 +597,7 @@ impl Upgrade {
 }
 
 /// A text as JSON writes one.
-fn quoted(text: &str) -> String {
+pub fn quoted(text: &str) -> String {
     let mut out = String::from("\"");
     for letter in text.chars() {
         match letter {
@@ -611,13 +612,13 @@ fn quoted(text: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::igz::tests as igz_tests;
     use crate::pak::tests::{build_trap_team, build_wii};
     use std::path::PathBuf;
 
-    const KINDS: [&str; 11] = [
+    const KINDS: [&str; 15] = [
         "OpDefineMacro",
         PARAMETER,
         STACK,
@@ -629,30 +630,34 @@ mod tests {
         "ValueRHSVariant",
         "RHSValueStack",
         "ValueInfo",
+        "OpCodeList",
+        "OpUseMacro",
+        "OpMacroInterface",
+        "OpFlowMacro",
     ];
     const OBJECT: usize = 0x100;
 
     /// A script of made-up objects, each 0x100 long, the first at 4, with
     /// their strings in a section after theirs.
-    struct Build {
+    pub struct Build {
         version: u32,
         objects: Vec<u8>,
         strings: Vec<u8>,
     }
 
     impl Build {
-        fn new(version: u32) -> Self {
+        pub fn new(version: u32) -> Self {
             Build { version, objects: vec![0; 4], strings: vec![0] }
         }
 
-        fn string(&mut self, text: &str) -> u32 {
+        pub fn string(&mut self, text: &str) -> u32 {
             let at = self.strings.len() as u32;
             self.strings.extend_from_slice(text.as_bytes());
             self.strings.push(0);
             at | 1 << if self.version == 8 { 27 } else { 24 }
         }
 
-        fn add(&mut self, kind: &str, name: &str, fields: &[(usize, u32)]) -> u32 {
+        pub fn add(&mut self, kind: &str, name: &str, fields: &[(usize, u32)]) -> u32 {
             let at = self.objects.len();
             self.objects.resize(at + OBJECT, 0);
             let name = if name.is_empty() { 0 } else { self.string(name) };
@@ -663,12 +668,17 @@ mod tests {
             at as u32
         }
 
-        /// A set of these objects.
-        fn set(&mut self, members: &[u32]) -> u32 {
+        /// A list of these objects.
+        pub fn list(&mut self, kind: &str, members: &[u32]) -> u32 {
             let items = self.objects.len() as u32 + 0x24;
             let mut fields = vec![(8, members.len() as u32), (0x14, items)];
             fields.extend(members.iter().enumerate().map(|(at, &member)| (0x24 + at * 4, member)));
-            let list = self.add("ScriptSetList", "", &fields);
+            self.add(kind, "", &fields)
+        }
+
+        /// A set of these objects.
+        fn set(&mut self, members: &[u32]) -> u32 {
+            let list = self.list("ScriptSetList", members);
             self.add(SET, "a set by any name", &[(SET_LIST, list)])
         }
 
@@ -680,7 +690,7 @@ mod tests {
             self.add(PARAMETER, "parameter", &[(PARAMETER_NAME, name), (PARAMETER_VALUE, stack), (PARAMETER_MACRO, used)]);
         }
 
-        fn finish(self) -> Vec<u8> {
+        pub fn finish(self) -> Vec<u8> {
             let count = self.objects.len() / OBJECT;
             // The first start is 4 and each other 0x100 on: no fours more
             // than the four bytes every start moves by, then 63.
@@ -731,7 +741,7 @@ mod tests {
         out
     }
 
-    fn language(version: u32, texts: &[String]) -> Vec<u8> {
+    pub fn language(version: u32, texts: &[String]) -> Vec<u8> {
         let mut section = vec![0; 4];
         for text in texts {
             section.extend(text.encode_utf16().chain([0]).flat_map(u16::to_be_bytes));
@@ -772,7 +782,7 @@ mod tests {
         names.chain(descriptions).chain(["one", "about one", "two", "about two"].map(|text| format!("{word} {text}"))).collect()
     }
 
-    fn put(root: &Path, files: &[(&str, Vec<u8>)]) {
+    pub fn put(root: &Path, files: &[(&str, Vec<u8>)]) {
         for (name, bytes) in files {
             let path = root.join(name);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -780,7 +790,7 @@ mod tests {
         }
     }
 
-    fn temporary(name: &str) -> PathBuf {
+    pub fn temporary(name: &str) -> PathBuf {
         std::env::temp_dir().join(format!("omoio-portraits-{}-upgrades-{name}", std::process::id()))
     }
 

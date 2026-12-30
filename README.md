@@ -125,6 +125,35 @@ number after `done` counts the figures' pictures only. Trap Team on the
 Wii U is read the same way as on the PS3, but that hasn't been tried with a
 real copy. The other games' upgrades aren't read yet.
 
+### Hats
+
+From the same three games `pictures` writes what each hat does for the
+Skylander wearing it, `hats.json`. The names are in the language asked for,
+or in English.
+
+```json
+{"version":1,"language":"en","hats":[
+{"id":999,"name":"A hat","bonuses":[{"stat":"armor","amount":5},{"stat":"speed","amount":2}]}
+]}
+```
+
+- `version` is the format's, as for the upgrades.
+- `id` is the hat's number as a figure keeps it.
+- `name` is the game's own. Trap Team calls a few of the older hats something
+  else than the game they came from.
+- `stat` is `critical`, `armor`, `speed` or `elemental`, always in that order
+  and whatever the language, and `amount` what the hat adds to it. A hat that
+  adds nothing has no bonuses. No hat in these games adds health.
+
+The numbers are the ones the game adds up, from its start-up script. For a
+few hats its shop says something else. The hats are read from two files,
+`permanent/global.bld` and `character/init_setup.bld`, which on the Wii is
+`misc/Init_Setup.bld`. A copy without them, or whose hats don't read, gives
+the pictures and no `hats.json`. Spyro's Adventure on the Wii has 45 hats,
+Giants 89 and Trap Team 242, those of the games before it among them. Trap
+Team on the Wii U is read the same way as on the PS3, but that hasn't been
+tried with a real copy.
+
 ### Skylanders Imaginators
 
 From Imaginators, a .wua of the Wii U version, it writes every toy its
@@ -156,8 +185,8 @@ A Wii disc is encrypted, so the Wii version is read from a copy of the
 game's files that Dolphin's own tool makes, `DolphinTool extract -g`: the
 `DATA` folder it writes, or the folder above it. Of the game's files only
 `files/misc/PvP_MainControl.arc`, `files/permanent/global.bld`, the
-magic items' archives in `files/item` and, for the upgrades,
-`files/character` are read, so a copy of just those does as well. It writes the same pictures as the PS3 version: each
+magic items' archives in `files/item`, for the upgrades `files/character`
+and for the hats `files/misc/Init_Setup.bld` are read, so a copy of just those does as well. It writes the same pictures as the PS3 version: each
 Skylander whole, as its versus screen shows them, set in a square and
 shrunk to 256 pixels, and the eight element symbols as white shapes, each
 cut to the square around its shape. It also writes every magic item (ids
