@@ -30,6 +30,11 @@ const FROM_LIGHT: f32 = 0.52;
 const LIFT: f32 = 0.85;
 /// Less cover than this is a hole in a picture that has holes.
 const HOLE: f32 = 0.5;
+/// How much of a glass's edge is seen where it turns away from the viewer,
+/// and how fast that fades towards its middle. Dark glass, as the Firefly
+/// Jar's, wouldn't be seen on a dark page otherwise.
+const RIM: f32 = 0.55;
+const RIM_FADES: i32 = 2;
 
 /// A picture on a model, as RGBA in the rows the game keeps it in.
 pub struct Texture {
@@ -304,9 +309,14 @@ fn fill(corners: [Corner; 3], look: &Look, side: usize, colours: &mut [[f32; 4]]
                 colours[at] = [under[0] + added[0], under[1] + added[1], under[2] + added[2], most + under[3] * (1.0 - most)].map(|number| number.min(1.0));
                 continue;
             }
-            for channel in 0..3 {
+            let rim = if is_glass(look) { RIM * (1.0 - normal[2].abs()).max(0.0).powi(RIM_FADES) * (cover / look.tint[3]).min(1.0) } else { 0.0 };
+            let own = [0, 1, 2].map(|channel| {
                 let own = (colour[channel].powf(LIFT) * (light.0 + shine[channel]) + light.1).min(1.0);
-                colours[at][channel] = own * cover + under[channel] * (1.0 - cover);
+                own + (pale(look.tint)[channel] - own) * rim
+            });
+            let cover = cover + (1.0 - cover) * rim;
+            for channel in 0..3 {
+                colours[at][channel] = own[channel] * cover + under[channel] * (1.0 - cover);
             }
             colours[at][3] = cover + under[3] * (1.0 - cover);
             if look.cover != Cover::Through {
@@ -314,6 +324,18 @@ fn fill(corners: [Corner; 3], look: &Look, side: usize, colours: &mut [[f32; 4]]
             }
         }
     }
+}
+
+/// Whether a part is glass: evenly see-through by its tint, not a picture
+/// that fades out.
+fn is_glass(look: &Look) -> bool {
+    look.cover == Cover::Through && look.tint[3] > 0.0 && look.tint[3] < 1.0
+}
+
+/// A tint's hue, halfway to white.
+fn pale([red, green, blue, _]: [f32; 4]) -> [f32; 3] {
+    let most = red.max(green).max(blue);
+    [red, green, blue].map(|channel| if most > 0.0 { 0.5 + channel / most * 0.5 } else { 1.0 })
 }
 
 /// How bright a place with this normal is, and the gleam on it.
@@ -400,9 +422,29 @@ mod tests {
             pixel(&draw(&[front, square(1.0, 0.0, look(RED, Cover::Solid))]).unwrap(), MIDDLE, MIDDLE)
         };
         assert!(matches!(behind(Cover::Solid), [0, 0, 100..=255, 255]));
-        assert!(matches!(behind(Cover::Through), [40..=255, 0, 40..=255, 255]));
+        // Its own pale edge adds a trace of green.
+        assert!(matches!(behind(Cover::Through), [40..=255, 0..=20, 40..=255, 255]));
         // Light leaves what is behind as bright as it was.
         assert!(matches!(behind(Cover::Light), [100..=255, 0, 100..=255, 255]));
+    }
+
+    #[test]
+    fn dark_glass_shows_by_its_edge() {
+        // The same dark sheet, seen from the front and nearly from the side.
+        let seen = |normal: [f32; 3], tint: [f32; 4]| {
+            let sheet = Part { normals: vec![normal; 4], ..square(1.0, 0.0, look(tint, Cover::Through)) };
+            pixel(&draw(&[sheet]).unwrap(), MIDDLE, MIDDLE)
+        };
+        let (tip, turn) = (TIP.to_radians(), TURN.to_radians());
+        let front = [-turn.sin() * tip.cos(), tip.sin(), turn.cos() * tip.cos()];
+        let side = [turn.cos(), 0.0, turn.sin()];
+        let glass = [0.1, 0.2, 0.2, 0.4];
+        let (middle, edge) = (seen(front, glass), seen(side, glass));
+        assert!(middle[3].abs_diff(102) <= 1, "{middle:?}");
+        assert!(edge[3] > middle[3] + 40 && edge[1] > middle[1] + 40, "{middle:?} {edge:?}");
+        // A part whose picture fades out by itself is no glass.
+        assert_eq!(seen(side, [0.1, 0.2, 0.2, 1.0])[3], 255);
+        assert!(seen(side, [0.1, 0.2, 0.2, 1.0])[1] < 80);
     }
 
     #[test]

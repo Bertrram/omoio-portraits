@@ -52,6 +52,9 @@ const ACTOR: &str = "tfbActorInfo";
 const SHOP: &str = "misc/storeitem_hat_";
 const SHOP_END: &str = ".arc";
 const SHOP_WIDE: usize = 256;
+/// Less cover than this in the shop's picture is a faint haze past the round
+/// ground, which would show as a band on a dark page.
+const SHOP_HAZE: u8 = 16;
 /// More than any hat has: the most in the games are some twenty parts and
 /// six thousand triangles.
 const MOST_PARTS: usize = 200;
@@ -262,9 +265,28 @@ fn shown_in_shop(archive: &[u8]) -> Option<Shown> {
     let archive = pak::open(archive).ok()?;
     archive.files.iter().find_map(|file| {
         let (rgba, width, height) = super::shown_file(&archive, file).ok()?;
-        let small = || (super::shrink(&rgba, (width, height), (SHOP_WIDE, SHOP_WIDE)), SHOP_WIDE, SHOP_WIDE);
+        let small = || (centred(&super::shrink(&rgba, (width, height), (SHOP_WIDE, SHOP_WIDE)), SHOP_WIDE), SHOP_WIDE, SHOP_WIDE);
         (width == height && width >= SHOP_WIDE).then(small)
     })
+}
+
+/// A square picture without its haze, what is left moved to the middle.
+fn centred(rgba: &[u8], side: usize) -> Vec<u8> {
+    let seen = |at: usize| rgba[at * 4 + 3] >= SHOP_HAZE;
+    // How far to move it one way, from the first and the last place seen.
+    let shift = |place: fn(usize, usize) -> usize| {
+        let places = || (0..side * side).filter(|&at| seen(at)).map(|at| place(at, side));
+        places().min().zip(places().max()).map_or(0, |(first, last)| (side as isize - 1 - (first + last) as isize) / 2)
+    };
+    let (right, down) = (shift(|at, side| at % side), shift(|at, side| at / side));
+    let mut out = vec![0; side * side * 4];
+    for at in (0..side * side).filter(|&at| seen(at)) {
+        let (x, y) = ((at % side).checked_add_signed(right), (at / side).checked_add_signed(down));
+        if let (Some(x), Some(y)) = (x, y) {
+            out[(y * side + x) * 4..][..4].copy_from_slice(&rgba[at * 4..][..4]);
+        }
+    }
+    out
 }
 
 /// The parts of the hat's model, each where it belongs.
@@ -703,6 +725,23 @@ mod tests {
         Hats::find(&game, "").unwrap().write(|place| place + 1, &mut out, &|| ()).unwrap();
         assert_eq!(skips(&out), [(FOLDER, NONE_READ)]);
         std::fs::remove_dir_all(game).unwrap();
+    }
+
+    #[test]
+    fn the_shops_picture_loses_its_haze_and_is_centred() {
+        let side = 8;
+        let mut rgba = [9, 9, 9, SHOP_HAZE - 1].repeat(side * side);
+        // Three wide and two high, by the right and the upper edge.
+        let solid = |rgba: &mut Vec<u8>, x: usize, y: usize, colour: [u8; 4]| rgba[(y * side + x) * 4..][..4].copy_from_slice(&colour);
+        let mut wanted = vec![0; side * side * 4];
+        for (x, y) in [(5, 0), (6, 0), (7, 0), (5, 1), (6, 1), (7, 1)] {
+            let colour = [x as u8, y as u8, 0, 255];
+            solid(&mut rgba, x, y, colour);
+            solid(&mut wanted, x - 2, y + 3, colour);
+        }
+        assert_eq!(centred(&rgba, side), wanted);
+        // One with nothing else is clear.
+        assert_eq!(centred(&[9, 9, 9, 1].repeat(4), 2), [0; 16]);
     }
 
     #[test]
