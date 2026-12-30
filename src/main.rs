@@ -287,8 +287,12 @@ const DXT1_PS3: u32 = 0x07c8_b5f6;
 /// rows too.
 const DXT1_TILE_PS3: u32 = 0x4a19_06bb;
 
+/// DXT1 kept tiled for the Wii U's chip, by the hash of "dxt1_tile_cafe":
+/// most of the pictures on Imaginators' hats.
+const DXT1_TILED: u32 = 0x6145_5ac9;
+
 fn dxt1(format: u32) -> bool {
-    [DXT1_PS3, DXT1_TILE_PS3].contains(&format)
+    [DXT1_PS3, DXT1_TILE_PS3, DXT1_TILED].contains(&format)
 }
 
 fn dxt5(format: u32) -> bool {
@@ -1236,10 +1240,10 @@ fn rows(picture: &igz::Picture) -> Result<Vec<u8>, String> {
     // A side that isn't a multiple of 4 is stored as whole blocks; the
     // pixels past it are cut off once decoded. Trap Team's villains are 171.
     let (wide, high) = (width.div_ceil(4), height.div_ceil(4));
-    let blocks = if picture.format == DXT5_TILED {
-        gx2::untile(&picture.pixels, wide, high)
+    let block = if dxt1(picture.format) { dxt5::DXT1_BLOCK_BYTES } else { dxt5::BLOCK_BYTES };
+    let blocks = if [DXT5_TILED, DXT1_TILED].contains(&picture.format) {
+        gx2::untile(&picture.pixels, wide, high, block, picture.smaller)
     } else {
-        let block = if dxt1(picture.format) { dxt5::DXT1_BLOCK_BYTES } else { dxt5::BLOCK_BYTES };
         picture.pixels.get(..wide * high * block).map(<[u8]>::to_vec)
     }
     .ok_or(TOO_SHORT)?;

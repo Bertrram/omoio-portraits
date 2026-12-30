@@ -76,6 +76,8 @@ const MEMORY: u32 = 10;
 const PICTURE: &str = "igImage2";
 /// Where version 9's picture keeps its width and height.
 const IMAGE_SIZE: usize = 0x34;
+/// And in how many sizes it has it.
+const IMAGE_LEVELS: usize = 0x3a;
 /// Version 9's fixup tables by name, stored back to front as the others.
 const TYPES: u32 = u32::from_le_bytes(*b"TMET");
 const OUTSIDE_NAMES: u32 = u32::from_le_bytes(*b"EXNM");
@@ -120,6 +122,9 @@ pub struct Picture {
     /// The pixels of the picture kept for its alpha, in the same format, as
     /// Spyro's Adventure on the Wii keeps one; `None` everywhere else.
     pub alpha: Option<Vec<u8>>,
+    /// Whether smaller copies of it follow its pixels, as a model's picture
+    /// on the Wii U has.
+    pub smaller: bool,
 }
 
 struct Section {
@@ -207,6 +212,7 @@ pub fn read(bytes: &[u8]) -> Option<Picture> {
         height: be16(bytes, object.offset + size_in_object + 2)?,
         pixels: kept_pixels(bytes, pixels.offset + pixels.align..pixels.offset + pixels.size),
         alpha: None,
+        smaller: false,
     })
 }
 
@@ -223,6 +229,9 @@ pub struct Objects<'a> {
     /// For each outside name, the numbers of its string and of its
     /// namespace's.
     outside: Vec<(usize, usize)>,
+    /// Which of those a handle can give, in order: a language file has
+    /// others among them, the fields its texts are for.
+    handles: Vec<usize>,
     /// The first outside thing, a picture's pixel format.
     format: Option<u32>,
     /// The outside things and the blocks of memory a scene's pictures give
@@ -276,6 +285,7 @@ impl<'a> Objects<'a> {
             kinds: Vec::new(),
             strings: Vec::new(),
             outside: Vec::new(),
+            handles: Vec::new(),
             format: None,
             things: &[],
             memory: &[],
@@ -322,6 +332,7 @@ impl<'a> Objects<'a> {
             kinds: Vec::new(),
             strings: Vec::new(),
             outside: Vec::new(),
+            handles: Vec::new(),
             format: None,
             things: &[],
             memory: &[],
@@ -340,6 +351,7 @@ impl<'a> Objects<'a> {
                     objects.outside = (0..count)
                         .map(|index| Some(((be32(body, index * 8)? & !HANDLE) as usize, be32(body, index * 8 + 4)? as usize)))
                         .collect::<Option<_>>()?;
+                    objects.handles = (0..count).filter(|index| be32(body, index * 8).is_some_and(|name| name & HANDLE != 0)).collect();
                 }
                 OUTSIDE => (objects.format, objects.things) = (be32(body, 0), body),
                 BLOCKS => objects.memory = body,
@@ -369,6 +381,7 @@ impl<'a> Objects<'a> {
             height: usize::from(self.half(image, IMAGE_SIZE + 2)?),
             pixels: kept_pixels(self.bytes, pixels..pixels + size),
             alpha: None,
+            smaller: self.half(image, IMAGE_LEVELS)? > 1,
         })
     }
 
@@ -385,6 +398,7 @@ impl<'a> Objects<'a> {
             height: usize::from(self.half(image, size_at + 2)?),
             pixels: kept_pixels(self.bytes, place),
             alpha: None,
+            smaller: false,
         })
     }
 
@@ -486,6 +500,38 @@ impl<'a> Objects<'a> {
         Some(pointers.chunks_exact(4).filter_map(|item| be32(item, 0).filter(|&item| item != 0).and_then(|item| self.at(item))).collect())
     }
 
+    /// The objects a field's list holds, for one that keeps its count at
+    /// `field` and the pointer to them at `field + 8`, as a model's does.
+    pub fn members(&self, object: usize, field: usize) -> Option<Vec<usize>> {
+        self.pointed(object, field)?.into_iter().collect()
+    }
+
+    /// The same for a list with gaps in it.
+    pub fn pointed(&self, object: usize, field: usize) -> Option<Vec<Option<usize>>> {
+        Some(self.numbers(object, field)?.into_iter().map(|pointer| if pointer == 0 { None } else { self.at(pointer) }).collect())
+    }
+
+    /// The numbers such a list holds.
+    pub fn numbers(&self, object: usize, field: usize) -> Option<Vec<u32>> {
+        let count = self.word(object, field)? as usize;
+        if count == 0 {
+            return Some(Vec::new());
+        }
+        let start = self.object(object, field + 8)?;
+        let numbers = self.bytes.get(start..start.checked_add(count.checked_mul(4)?)?)?;
+        Some(numbers.chunks_exact(4).filter_map(|number| be32(number, 0)).collect())
+    }
+
+    /// The objects others can ask the file for by name, and their names: its
+    /// first list and the list of names beside it, each name a pointer and
+    /// a hash.
+    pub fn named(&self) -> Option<Vec<(&str, usize)>> {
+        let names = self.of_kind("igNameList").next()?;
+        let first = self.object(names, 0x14)?;
+        let objects = self.list(*self.starts.first()?)?;
+        objects.into_iter().enumerate().map(|(index, object)| Some((self.text(first + index * 8, 0)?, object))).collect()
+    }
+
     /// The object's own name, which its scripts know it by.
     pub fn name(&self, object: usize) -> Option<&str> {
         self.text(object, PICTURE_NAME)
@@ -499,12 +545,18 @@ impl<'a> Objects<'a> {
 
     /// The outside name a field's handle gives, such as a material's.
     pub fn outside_name(&self, object: usize, field: usize) -> Option<&str> {
+        self.outside(object, field).map(|(name, _)| name)
+    }
+
+    /// The same with its namespace. A handle to an object in another file
+    /// gives the file and then the object's name there.
+    pub fn outside(&self, object: usize, field: usize) -> Option<(&str, &str)> {
         let handle = self.word(object, field)?;
         if handle & HANDLE == 0 {
             return None;
         }
-        let &(string, _) = self.outside.get((handle & !HANDLE) as usize)?;
-        self.strings.get(string).map(String::as_str)
+        let &(name, space) = self.outside.get(*self.handles.get((handle & !HANDLE) as usize)?)?;
+        Some((self.strings.get(name)?, self.strings.get(space)?))
     }
 
     /// Every outside name the file gives, with the namespace it is in.
@@ -650,6 +702,7 @@ pub fn screen(bytes: &[u8]) -> Option<Vec<Picture>> {
             height: be16(bytes, object + size_at + 2)?,
             pixels: kept_pixels(bytes, start..start + length),
             alpha: None,
+            smaller: false,
         };
         // Only the Wii's pictures are marked; Giants' just have a word there.
         Some((name, be32(bytes, object + WII_PICTURE_ROLE)?, picture))
@@ -725,6 +778,24 @@ pub(crate) mod tests {
         text: &[u8],
         pixels: Option<&[u8]>,
     ) -> Vec<u8> {
+        let outside: Vec<(u32, u32)> = outside.iter().map(|&(name, space)| (name | HANDLE, space)).collect();
+        build_with_memory(kinds, strings, &outside, format, &[], objects, text, pixels)
+    }
+
+    /// The same with the blocks of memory the objects give by number, a size
+    /// and a pointer each, and with outside names that only are ones a
+    /// handle can give when they say so themselves.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn build_with_memory(
+        kinds: &[&str],
+        strings: &[&str],
+        outside: &[(u32, u32)],
+        format: Option<u32>,
+        memory: &[(u32, u32)],
+        objects: &[Vec<u8>],
+        text: &[u8],
+        pixels: Option<&[u8]>,
+    ) -> Vec<u8> {
         let padded = |texts: &[&str]| -> Vec<u8> {
             let mut body = Vec::new();
             for text in texts {
@@ -756,11 +827,14 @@ pub(crate) mod tests {
         let mut tables = vec![
             (TYPES, kinds.len(), padded(kinds)),
             (STRINGS, strings.len(), padded(strings)),
-            (OUTSIDE_NAMES, outside.len(), outside.iter().flat_map(|&(name, space)| [(name | HANDLE).to_be_bytes(), space.to_be_bytes()]).flatten().collect()),
+            (OUTSIDE_NAMES, outside.len(), outside.iter().flat_map(|&(name, space)| [name.to_be_bytes(), space.to_be_bytes()]).flatten().collect()),
             (OBJECT_STARTS, objects.len(), packed),
         ];
         if let Some(format) = format {
             tables.push((OUTSIDE, 1, [format.to_be_bytes(), [0; 4]].concat()));
+        }
+        if !memory.is_empty() {
+            tables.push((BLOCKS, memory.len(), memory.iter().flat_map(|&(size, pointer)| [size.to_be_bytes(), pointer.to_be_bytes()]).flatten().collect()));
         }
         let mut out = vec![0; 0x800];
         out[0..4].copy_from_slice(&MAGIC.to_be_bytes());
@@ -864,6 +938,17 @@ pub(crate) mod tests {
         // object of kind 0 too, so it adds no kind of its own.
         assert_eq!(objects.kinds_held(), ["igObjectList", "CFullCharacterToyData", "CVariantIdentifier"]);
         assert!(objects.picture().is_none());
+    }
+
+    #[test]
+    fn a_handle_counts_only_the_names_a_handle_can_give() {
+        let text = object(1, &[(0x08, HANDLE | 1), (0x0c, HANDLE | 2)]);
+        let outside = [(HANDLE, 1), (2, 3), (HANDLE | 4, 5)];
+        let file = build_with_memory(&["igObjectList", "igText"], &["a", "one", "a field", "two", "b", "three"], &outside, None, &[], &[object(0, &[]), text], &[], None);
+        let objects = Objects::read(&file).unwrap();
+        let text = objects.of_kind("igText").next().unwrap();
+        assert_eq!(objects.outside(text, 0x08), Some(("b", "three")));
+        assert_eq!(objects.outside(text, 0x0c), None);
     }
 
     #[test]
