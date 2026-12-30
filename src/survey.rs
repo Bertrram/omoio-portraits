@@ -69,8 +69,9 @@ const PICTURE_WORDS: [&str; 16] = [
 /// Short words that count only on their own, not inside a longer one:
 /// SuperChargers' three terrains, Trap Team's `skylander_toys`, SWAP
 /// Force's Swap Zones (`SZ_Tuto_Dig`) and Spyro's Adventure's versus screen
-/// (`eruptor_vs`).
-const WHOLE_WORDS: [&str; 7] = ["land", "sea", "sky", "toy", "toys", "sz", "vs"];
+/// (`eruptor_vs`), and the hats, whose pictures Trap Team's shop keeps as
+/// `icons/store/225_hat_storm.png`.
+const WHOLE_WORDS: [&str; 9] = ["land", "sea", "sky", "toy", "toys", "sz", "vs", "hat", "hats"];
 /// Words that mark a whole archive as a menu's, worth looking through, as
 /// SWAP Force's `characterillustrations.pak` and `collectibleicons.pak`
 /// are. Trap Team's and Giants' menus are archives whose names start with
@@ -794,10 +795,12 @@ mod tests {
         assert!(entry_looks_wanted("textures\\!ui!Senseis!KnightSensei`tga.igz"));
         assert!(entry_looks_wanted("ui/battleclass/icon_bowslinger.png/0x4.igz"));
         assert!(entry_looks_wanted("textures\\!ui!CreationCrystals!FireCrystal`tga.igz"));
+        assert!(entry_looks_wanted("ui/icons/store/999_hat_sample.png/0x5.igz"));
         // Not menu pictures: a short word inside a longer one, sounds, a
         // screen whose archive isn't a menu's.
         assert!(!entry_looks_wanted("textures\\island_rock_d.igz"));
         assert!(!entry_looks_wanted("textures\\destroyable_crate.igz"));
+        assert!(!entry_looks_wanted("textures\\hatch_d.igz"));
         assert!(!entry_looks_wanted("c:/tfb/build/ps3/levels/champion_audio_sky4/sea_saw/vo_sea_saw_battlecry_02032.wav"));
         assert!(!entry_looks_wanted("c:/tfb/build/wiiu/levels/criminal_audio_sky4/x.wav/0x8.wav.hz.wav.enc"));
         assert!(!entry_looks_wanted("level.bld"));

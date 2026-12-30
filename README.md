@@ -154,6 +154,26 @@ Giants 89 and Trap Team 242, those of the games before it among them. Trap
 Team on the Wii U is read the same way as on the PS3, but that hasn't been
 tried with a real copy.
 
+It also writes a picture of each of those hats, `hats/<id>.png`: 256 pixels
+square, the hat in the middle on a clear ground. The games have a flat
+picture of only the hats their shops sell, 52 in Giants and 72 in Trap Team,
+so the pictures are drawn here, from the hat's own model and the pictures on
+it, all from the same side and in the same light. The one hat without a
+model, Trap Team's Storm Hat, which is a cloud of particles, gets its shop's
+picture, on a round ground. The models are in `outfit/hat_<place>.bld` in
+Giants and Trap Team, a file for each hat, and in `permanent/global.bld` in
+Spyro's Adventure. The place is where the hat's name is in the game's own
+list of them, and the file has to say the same, so a hat never gets another
+one's picture.
+
+A hat whose model doesn't read is named with the damaged pictures, as
+`skipped hats/<id> <why>`, and when none of them read, one line,
+`skipped hats <why>`, says so. The hats' pictures aren't counted in
+`done <written>`, as the upgrades' icons aren't. A copy without the models
+gives `hats.json` and no pictures of the hats. Trap Team on the Wii U may keep
+its models another way, which hasn't been seen, and SWAP Force's,
+SuperChargers' and Imaginators' hats aren't read yet.
+
 ### Skylanders Imaginators
 
 From Imaginators, a .wua of the Wii U version, it writes every toy its

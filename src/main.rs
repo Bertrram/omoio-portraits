@@ -51,8 +51,9 @@
 //! From Spyro's Adventure on the Wii, Giants and Trap Team it also writes
 //! each character's upgrades, `upgrades.json`, and their icons, in the
 //! folder `upgrades` (see `upgrades`).
-//! From the same three it writes what each hat does, `hats.json` (see
-//! `hats`).
+//! From the same three it writes what each hat does, `hats.json`, and draws
+//! a picture of each from its model, `hats/<number>.png` (see `hats` and
+//! `hat_pictures`).
 //! Nothing is downloaded: every picture comes from the user's own files.
 //!
 //! A third way is for working out a game that isn't known yet:
@@ -65,14 +66,18 @@
 mod copy;
 mod dimensions;
 mod dxt5;
+mod edge;
 mod gx;
 mod gx2;
+mod hat_pictures;
 mod hats;
 mod igz;
 mod infinity;
 mod names;
 mod output;
 mod pak;
+mod render;
+mod strips;
 mod strm;
 mod survey;
 mod toys;
@@ -278,6 +283,13 @@ const DXT5_PS3: [u32; 2] = [0x942d_575f, 0xf8bb_b422];
 /// DXT1 in rows, by the hash of "dxt1_big_ps3": most of the pictures of
 /// swappers' upgrades in Trap Team.
 const DXT1_PS3: u32 = 0x07c8_b5f6;
+/// DXT1 as the hats' models have it, by the hash of "dxt1_tile_big_ps3": in
+/// rows too.
+const DXT1_TILE_PS3: u32 = 0x4a19_06bb;
+
+fn dxt1(format: u32) -> bool {
+    [DXT1_PS3, DXT1_TILE_PS3].contains(&format)
+}
 
 fn dxt5(format: u32) -> bool {
     format == DXT5_TILED || DXT5_PS3.contains(&format)
@@ -735,9 +747,10 @@ fn spyros_adventure_wii(game: &Path, bytes: &[u8], out: &mut Output, language: O
     let versus: Vec<_> = archive.files.iter().filter_map(|file| names::spyros_adventure_wii(&file.name).map(|id| (file, id))).collect();
     out.make_folder()?;
     // The element symbols and the toys come next, a step each, then the
-    // upgrades, a step for each character.
+    // hats and the upgrades, a step for each.
     let characters = upgrades::Characters::find(game, &upgrades::SPYROS_ADVENTURE_WII);
-    let steps = versus.len() + 2 + count(&characters);
+    let hats = hats::Hats::find(game, &hats::SPYROS_ADVENTURE_WII, language);
+    let steps = versus.len() + 2 + hats.count() + count(&characters);
     for (done, (file, id)) in versus.iter().enumerate() {
         println!("progress {done} {steps}");
         let picture = archive.read(file).and_then(|bytes| {
@@ -754,8 +767,8 @@ fn spyros_adventure_wii(game: &Path, bytes: &[u8], out: &mut Output, language: O
     wii_symbols(game, out)?;
     println!("progress {} {steps}", versus.len() + 1);
     wii_toys(game, out)?;
-    hats::write(game, &hats::SPYROS_ADVENTURE_WII, out.folder(), language)?;
-    write_upgrades(characters, out.folder(), language, versus.len() + 2, steps)
+    let done = write_hats(hats, out, versus.len() + 2, steps)?;
+    write_upgrades(characters, out.folder(), language, done, steps)
 }
 
 /// Spyro's Adventure's magic items and adventure packs on the Wii, each the
@@ -830,11 +843,17 @@ fn around_shape(rgba: &[u8], width: usize, height: usize) -> (Vec<u8>, usize) {
     (squared(&cut, wide, high), wide.max(high))
 }
 
-/// One of the Wii's pictures as RGBA, top row first, its alpha taken from
+/// One of the Wii's pictures as RGBA, top row first.
+fn wii_upright(picture: &igz::Picture) -> Option<Vec<u8>> {
+    // The game keeps its pictures bottom row first.
+    Some(wii_rows(picture)?.chunks(picture.width * 4).rev().flatten().copied().collect())
+}
+
+/// The same in the rows the game keeps it in, its alpha taken from
 /// the picture kept for it: a grey one, whose green has the most bits of
 /// the three. `None` for a picture not in CMPR, without a width or a height,
 /// or shorter than its size says.
-fn wii_upright(picture: &igz::Picture) -> Option<Vec<u8>> {
+fn wii_rows(picture: &igz::Picture) -> Option<Vec<u8>> {
     let (width, height) = (picture.width, picture.height);
     if picture.format != CMPR || width == 0 || height == 0 {
         return None;
@@ -846,8 +865,7 @@ fn wii_upright(picture: &igz::Picture) -> Option<Vec<u8>> {
             pixel[3] = cover[1];
         }
     }
-    // The game keeps its pictures bottom row first.
-    Some(rgba.chunks(width * 4).rev().flatten().copied().collect())
+    Some(rgba)
 }
 
 /// A picture set in the middle of a clear square as wide as its longer
@@ -909,25 +927,27 @@ fn trap_team(game: &Path, out: &mut Output, language: Option<&str>) -> Result<()
         })
         .collect();
     out.make_folder()?;
-    // The upgrades come last, a step for each character.
+    // The hats and the upgrades come last, a step for each.
     let characters = upgrades::Characters::find(game, &upgrades::TRAP_TEAM);
-    let steps = wanted.len() + count(&characters);
+    let hats = hats::Hats::find(game, &hats::TRAP_TEAM, language);
+    let steps = wanted.len() + hats.count() + count(&characters);
     for (done, (archive, file, name)) in wanted.iter().enumerate() {
         println!("progress {done} {steps}");
         let names: Vec<String> = std::iter::once(name.clone()).chain(names::trap_team_bottom(name)).collect();
         out.add_same(&names, shown_file(archive, file))?;
     }
-    hats::write(game, &hats::TRAP_TEAM, out.folder(), language)?;
-    write_upgrades(characters, out.folder(), language, wanted.len(), steps)
+    let done = write_hats(hats, out, wanted.len(), steps)?;
+    write_upgrades(characters, out.folder(), language, done, steps)
 }
 
 fn giants(game: &Path, bytes: &[u8], out: &mut Output, language: Option<&str>) -> Result<(), String> {
     let pictures = screen_pictures(bytes)?;
     out.make_folder()?;
     // The element symbols and the Giant badge come next, a step each, then
-    // the upgrades, a step for each character.
+    // the hats and the upgrades, a step for each.
     let characters = upgrades::Characters::find(game, &upgrades::GIANTS);
-    let steps = pictures.len() + 2 + count(&characters);
+    let hats = hats::Hats::find(game, &hats::GIANTS, language);
+    let steps = pictures.len() + 2 + hats.count() + count(&characters);
     for (done, picture) in pictures.iter().enumerate() {
         println!("progress {done} {steps}");
         if let Some((id, variant)) = names::giants(&picture.source) {
@@ -938,12 +958,28 @@ fn giants(game: &Path, bytes: &[u8], out: &mut Output, language: Option<&str>) -
     giants_symbols(game, out)?;
     println!("progress {} {steps}", pictures.len() + 1);
     giant_badge(game, out)?;
-    hats::write(game, &hats::GIANTS, out.folder(), language)?;
-    write_upgrades(characters, out.folder(), language, pictures.len() + 2, steps)
+    let done = write_hats(hats, out, pictures.len() + 2, steps)?;
+    write_upgrades(characters, out.folder(), language, done, steps)
 }
 
 fn count(characters: &Option<upgrades::Characters>) -> usize {
     characters.as_ref().map_or(0, upgrades::Characters::count)
+}
+
+/// The hats and their pictures, after the first `done` of `steps` steps, and
+/// how many are done then. Like the upgrades they aren't counted in what
+/// `pictures` says it wrote.
+fn write_hats(hats: hats::Hats, out: &mut Output, done: usize, steps: usize) -> Result<usize, String> {
+    let after = done + hats.count();
+    println!("progress {done} {steps}");
+    let at = std::sync::Mutex::new(done);
+    hats.write(out, &|| {
+        if let Ok(mut at) = at.lock() {
+            *at += 1;
+            println!("progress {at} {steps}");
+        }
+    })?;
+    Ok(after)
 }
 
 /// The characters' upgrades, after the first `done` of `steps` steps. They
@@ -1182,11 +1218,20 @@ fn badge_cover(x: usize, y: usize) -> u32 {
     (0..16).filter(|n| inside(x as f32 + point(n % 4), y as f32 + point(n / 4))).count() as u32
 }
 
-/// A picture's pixels as RGBA, top row first.
+/// A picture's pixels as RGBA, top row first. The game keeps its pictures
+/// bottom row first.
 fn upright(picture: &igz::Picture) -> Result<Vec<u8>, String> {
+    Ok(rows(picture)?.chunks(picture.width * 4).rev().flatten().copied().collect())
+}
+
+/// A picture's pixels as RGBA, in the rows the game keeps it in.
+fn rows(picture: &igz::Picture) -> Result<Vec<u8>, String> {
     let (width, height) = (picture.width, picture.height);
     if width == 0 || height == 0 {
         return Err(NO_SIZE.to_string());
+    }
+    if picture.format == CMPR {
+        return wii_rows(picture).ok_or_else(|| TOO_SHORT.to_string());
     }
     // A side that isn't a multiple of 4 is stored as whole blocks; the
     // pixels past it are cut off once decoded. Trap Team's villains are 171.
@@ -1194,14 +1239,13 @@ fn upright(picture: &igz::Picture) -> Result<Vec<u8>, String> {
     let blocks = if picture.format == DXT5_TILED {
         gx2::untile(&picture.pixels, wide, high)
     } else {
-        let block = if picture.format == DXT1_PS3 { dxt5::DXT1_BLOCK_BYTES } else { dxt5::BLOCK_BYTES };
+        let block = if dxt1(picture.format) { dxt5::DXT1_BLOCK_BYTES } else { dxt5::BLOCK_BYTES };
         picture.pixels.get(..wide * high * block).map(<[u8]>::to_vec)
     }
     .ok_or(TOO_SHORT)?;
-    let decode = if picture.format == DXT1_PS3 { dxt5::decode_dxt1 } else { dxt5::decode };
+    let decode = if dxt1(picture.format) { dxt5::decode_dxt1 } else { dxt5::decode };
     let rows = decode(&blocks, wide * 4, high * 4);
-    // The game keeps its pictures bottom row first.
-    Ok(rows.chunks(wide * 16).take(height).rev().flat_map(|row| &row[..width * 4]).copied().collect())
+    Ok(rows.chunks(wide * 16).take(height).flat_map(|row| &row[..width * 4]).copied().collect())
 }
 
 fn write(path: &Path, width: usize, height: usize, rgba: &[u8]) -> Result<(), String> {

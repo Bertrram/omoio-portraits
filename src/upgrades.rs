@@ -618,7 +618,7 @@ pub mod tests {
     use crate::pak::tests::{build_trap_team, build_wii};
     use std::path::PathBuf;
 
-    const KINDS: [&str; 15] = [
+    const KINDS: [&str; 36] = [
         "OpDefineMacro",
         PARAMETER,
         STACK,
@@ -634,27 +634,87 @@ pub mod tests {
         "OpUseMacro",
         "OpMacroInterface",
         "OpFlowMacro",
+        // What a hat's model is made of (see `hat_pictures`).
+        "tfbActorInfo",
+        "tfbPhysicsModel",
+        "tfbPhysicsBody",
+        "igGroup",
+        "igTransform",
+        "igNodeList",
+        "tfbRuntimeTechniqueInstance",
+        "DrawableList",
+        "Drawable",
+        "tfbRuntimeMaterial",
+        "igCachedAttrList",
+        "igEdgeGeometryAttr",
+        "igPS3EdgeGeometrySegment",
+        "igGeometryAttr",
+        "igVertexBuffer",
+        "igVertexFormat",
+        "igIndexBuffer",
+        "tfbTextureBindAttr",
+        "tfbAlphaTextureUnitIDAttr",
+        "tfbMulti2TextureAttr",
+        "igImage2",
     ];
     const OBJECT: usize = 0x100;
 
     /// A script of made-up objects, each 0x100 long, the first at 4, with
-    /// their strings in a section after theirs.
+    /// their strings in a section after theirs and blocks of memory in one
+    /// after that.
     pub struct Build {
         version: u32,
         objects: Vec<u8>,
         strings: Vec<u8>,
+        blocks: Vec<u8>,
+        /// The table of the blocks known by their numbers.
+        numbered: Vec<u8>,
+        /// The one outside thing, a picture's pixel format.
+        format: u32,
     }
 
     impl Build {
         pub fn new(version: u32) -> Self {
-            Build { version, objects: vec![0; 4], strings: vec![0] }
+            Build { version, objects: vec![0; 4], strings: vec![0], blocks: Vec::new(), numbered: Vec::new(), format: 0 }
+        }
+
+        pub fn version(&self) -> u32 {
+            self.version
         }
 
         pub fn string(&mut self, text: &str) -> u32 {
             let at = self.strings.len() as u32;
             self.strings.extend_from_slice(text.as_bytes());
             self.strings.push(0);
-            at | 1 << if self.version == 8 { 27 } else { 24 }
+            at | 1 << self.section_bit()
+        }
+
+        fn section_bit(&self) -> u32 {
+            if self.version == 8 { 27 } else { 24 }
+        }
+
+        /// A block of memory: its size and the pointer to it.
+        pub fn block(&mut self, bytes: &[u8]) -> [u32; 2] {
+            let at = self.blocks.len() as u32;
+            self.blocks.extend_from_slice(bytes);
+            // Above a block's size is how it is lined up.
+            [bytes.len() as u32 | 0x1800_0000, at | 2 << self.section_bit()]
+        }
+
+        /// A block of memory known by its number.
+        pub fn numbered(&mut self, bytes: &[u8]) -> u32 {
+            let block = self.block(bytes);
+            self.numbered.extend(block.iter().flat_map(|word| word.to_be_bytes()));
+            (self.numbered.len() / 8 - 1) as u32 | 0x8000_0000
+        }
+
+        /// A texture with a picture of this format and size.
+        pub fn texture(&mut self, format: u32, side: u32, pixels: &[u8]) -> u32 {
+            self.format = format;
+            let pixels = self.numbered(pixels);
+            let fields = if self.version == 5 { [(0x0c, side << 16 | side), (0x24, pixels)] } else { [(0x30, side << 16 | side), (0x48, pixels)] };
+            let picture = self.add("igImage2", "a picture", &fields);
+            self.add(TEXT, "a texture", &[(0x30, picture)])
         }
 
         pub fn add(&mut self, kind: &str, name: &str, fields: &[(usize, u32)]) -> u32 {
@@ -696,12 +756,16 @@ pub mod tests {
             // than the four bytes every start moves by, then 63.
             let nibbles: Vec<u8> = std::iter::once(0).chain((1..count).flat_map(|_| [15, 7])).chain([0]).collect();
             let starts: Vec<u8> = nibbles.chunks(2).map(|pair| pair[0] | pair.get(1).copied().unwrap_or(0) << 4).collect();
-            file(self.version, count, &starts, &[&self.objects, &self.strings])
+            let format = [self.format.to_be_bytes(), [0; 4]].concat();
+            let more = [(*b"EXID", 2, 1, &format[..]), (*b"TMHN", 10, self.numbered.len() / 8, &self.numbered[..])];
+            file(self.version, count, &starts, &more, &[&self.objects, &self.strings, &self.blocks])
         }
     }
 
-    /// A file of version 5, 6 or 8 with these sections after its tables.
-    fn file(version: u32, count: usize, starts: &[u8], sections: &[&[u8]]) -> Vec<u8> {
+    /// A file of version 5, 6 or 8 with these sections after its tables, and
+    /// `more` tables than the two each has: the tag and the number of each,
+    /// how many it has and what is in it.
+    fn file(version: u32, count: usize, starts: &[u8], more: &[([u8; 4], u32, usize, &[u8])], sections: &[&[u8]]) -> Vec<u8> {
         let words = |words: &[u32]| words.iter().flat_map(|word| word.to_be_bytes()).collect::<Vec<u8>>();
         let mut kinds = Vec::new();
         for kind in KINDS {
@@ -713,15 +777,15 @@ pub mod tests {
             }
         }
         let mut tables = Vec::new();
-        let named = [(u32::from_le_bytes(*b"TMET"), 0, KINDS.len(), &kinds[..]), (u32::from_le_bytes(*b"RVTB"), 5, count, starts)];
+        let named = [&[(*b"TMET", 0, KINDS.len(), &kinds[..]), (*b"RVTB", 5, count, starts)], more].concat();
         if version != 8 {
-            tables.extend(words(&[0, 0, 0, 0, 2, 0x18]));
+            tables.extend(words(&[0, 0, 0, 0, named.len() as u32, 0x18]));
         }
-        for (tag, number, count, body) in named {
+        for (tag, number, count, body) in named.iter().copied() {
             let body = [body, &[0; 4][..(4 - body.len() % 4) % 4]].concat();
             let length = body.len() as u32;
             match version {
-                8 => tables.extend(words(&[tag, count as u32, 16 + length, 16])),
+                8 => tables.extend(words(&[u32::from_le_bytes(tag), count as u32, 16 + length, 16])),
                 _ => tables.extend(words(&[number, 0, 0, count as u32, 24 + length, 24])),
             }
             tables.extend(body);
@@ -730,7 +794,7 @@ pub mod tests {
         out[..8].copy_from_slice(&words(&[0x4947_5a01, version]));
         let first = if version == 8 { 0x18 } else { 0x10 };
         if version == 8 {
-            out[0x10..0x14].copy_from_slice(&2u32.to_be_bytes());
+            out[0x10..0x14].copy_from_slice(&(named.len() as u32).to_be_bytes());
         }
         for (index, section) in std::iter::once(&&tables[..]).chain(sections).enumerate() {
             let at = first + index * 16;
@@ -746,7 +810,7 @@ pub mod tests {
         for text in texts {
             section.extend(text.encode_utf16().chain([0]).flat_map(u16::to_be_bytes));
         }
-        file(version, 0, &[], &[&[0; 4], &section])
+        file(version, 0, &[], &[], &[&[0; 4], &section])
     }
 
     /// A character with `count` upgrades, the names' texts first, then the

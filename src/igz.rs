@@ -80,6 +80,11 @@ const IMAGE_SIZE: usize = 0x34;
 const TYPES: u32 = u32::from_le_bytes(*b"TMET");
 const OUTSIDE_NAMES: u32 = u32::from_le_bytes(*b"EXNM");
 const OBJECT_STARTS: u32 = u32::from_le_bytes(*b"RVTB");
+const BLOCKS: u32 = u32::from_le_bytes(*b"TMHN");
+/// A block's size is below the bits that say how it is lined up.
+const BLOCK_SIZE: u32 = 0x07ff_ffff;
+/// The bits of a field that are the number of a block or an outside thing.
+const NUMBER: u32 = 0x00ff_ffff;
 const POINTER_SECTION: u32 = 27;
 /// The same for versions 5 and 6.
 const NUMBERED_POINTER_SECTION: u32 = 24;
@@ -220,6 +225,11 @@ pub struct Objects<'a> {
     outside: Vec<(usize, usize)>,
     /// The first outside thing, a picture's pixel format.
     format: Option<u32>,
+    /// The outside things and the blocks of memory a scene's pictures give
+    /// by their numbers: pairs of a hash and its namespace's, and of a
+    /// block's size and the pointer to it.
+    things: &'a [u8],
+    memory: &'a [u8],
     /// Where each object starts in the file.
     starts: Vec<usize>,
 }
@@ -267,6 +277,8 @@ impl<'a> Objects<'a> {
             strings: Vec::new(),
             outside: Vec::new(),
             format: None,
+            things: &[],
+            memory: &[],
             starts: Vec::new(),
         };
         let mut at = tables + be32(bytes, tables + 0x14)? as usize;
@@ -280,6 +292,8 @@ impl<'a> Objects<'a> {
                     objects.kinds = names.map(|name| String::from_utf8_lossy(name).into_owned()).collect();
                 }
                 OBJECTS => starts = object_starts(body, count)?,
+                OUTSIDE_THINGS => objects.things = body,
+                MEMORY => objects.memory = body,
                 _ => {}
             }
             at += length;
@@ -309,6 +323,8 @@ impl<'a> Objects<'a> {
             strings: Vec::new(),
             outside: Vec::new(),
             format: None,
+            things: &[],
+            memory: &[],
             starts: Vec::new(),
         };
         let mut at = fixups;
@@ -325,7 +341,8 @@ impl<'a> Objects<'a> {
                         .map(|index| Some(((be32(body, index * 8)? & !HANDLE) as usize, be32(body, index * 8 + 4)? as usize)))
                         .collect::<Option<_>>()?;
                 }
-                OUTSIDE => objects.format = be32(body, 0),
+                OUTSIDE => (objects.format, objects.things) = (be32(body, 0), body),
+                BLOCKS => objects.memory = body,
                 OBJECT_STARTS => starts = packed_numbers(body, count)?,
                 _ => {}
             }
@@ -353,6 +370,33 @@ impl<'a> Objects<'a> {
             pixels: kept_pixels(self.bytes, pixels..pixels + size),
             alpha: None,
         })
+    }
+
+    /// One of the pictures a scene of Spyro's Adventure, Giants or Trap Team
+    /// holds, an `igImage2`, which has its fields where the first two's
+    /// screens have them.
+    pub fn image(&self, image: usize) -> Option<Picture> {
+        let (size_at, format_at, pixels_at) = picture_fields(version(self.bytes)?);
+        let place = self.numbered(image, pixels_at)?;
+        Some(Picture {
+            source: self.name(image).unwrap_or_default().to_string(),
+            format: be32(self.things, (self.word(image, format_at)? & NUMBER) as usize * 8)?,
+            width: usize::from(self.half(image, size_at)?),
+            height: usize::from(self.half(image, size_at + 2)?),
+            pixels: kept_pixels(self.bytes, place),
+            alpha: None,
+        })
+    }
+
+    /// The block of memory a field gives the number of.
+    pub fn numbered_block(&self, object: usize, field: usize) -> Option<&'a [u8]> {
+        self.bytes.get(self.numbered(object, field)?)
+    }
+
+    fn numbered(&self, object: usize, field: usize) -> Option<std::ops::Range<usize>> {
+        let block = (self.word(object, field)? & NUMBER) as usize * 8;
+        let start = self.at(be32(self.memory, block + 4)?)?;
+        Some(start..start + (be32(self.memory, block)? & BLOCK_SIZE) as usize)
     }
 
     /// The kinds of object the file holds, each once, in the order its
@@ -397,6 +441,17 @@ impl<'a> Objects<'a> {
         be16(self.bytes, object + field).map(|half| half as u16)
     }
 
+    pub fn float(&self, object: usize, field: usize) -> Option<f32> {
+        self.word(object, field).map(f32::from_bits)
+    }
+
+    /// The bytes a field gives the size of, and the next one a pointer to.
+    pub fn block(&self, object: usize, field: usize) -> Option<&'a [u8]> {
+        let size = (self.word(object, field)? & BLOCK_SIZE) as usize;
+        let start = self.object(object, field + 4)?;
+        self.bytes.get(start..start + size)
+    }
+
     /// The object a field points to; `None` for a field of 0, which points
     /// nowhere.
     pub fn object(&self, object: usize, field: usize) -> Option<usize> {
@@ -420,6 +475,15 @@ impl<'a> Objects<'a> {
         }
         let items = self.object(list, 0x14)?;
         (0..count).map(|index| self.at(be32(self.bytes, items + index * 4)?)).collect()
+    }
+
+    /// The objects of a list that keeps the pointer to them at `field`, and
+    /// so leaves room for more. Those that point nowhere are left out.
+    pub fn items(&self, list: usize, field: usize) -> Option<Vec<usize>> {
+        let count = self.word(list, 0x08)? as usize;
+        let items = self.object(list, field)?;
+        let pointers = self.bytes.get(items..items + count * 4)?;
+        Some(pointers.chunks_exact(4).filter_map(|item| be32(item, 0).filter(|&item| item != 0).and_then(|item| self.at(item))).collect())
     }
 
     /// The object's own name, which its scripts know it by.
@@ -512,16 +576,22 @@ fn packed_numbers(packed: &[u8], count: usize) -> Option<Vec<usize>> {
         .collect()
 }
 
+/// Where a picture keeps its size, its pixel format and its pixels.
+fn picture_fields(version: u32) -> (usize, usize, usize) {
+    match version {
+        SPYROS_ADVENTURE_WII => (WII_PICTURE_SIZE, WII_PICTURE_FORMAT, WII_PICTURE_PIXELS),
+        _ => (PICTURE_SIZE, PICTURE_FORMAT, PICTURE_PIXELS),
+    }
+}
+
 /// Every picture in one of Giants' screens, which the game keeps whole in
 /// one file, or in one of Spyro's Adventure's on the Wii or a file of one of
 /// its pictures, each with its alpha. `None` when the file isn't one;
 /// pictures that don't read are left out.
 pub fn screen(bytes: &[u8]) -> Option<Vec<Picture>> {
     let version = version(bytes)?;
-    // Where a picture keeps its size, its pixel format and its pixels.
     let (size_at, format_at, pixels_at) = match version {
-        GIANTS => (PICTURE_SIZE, PICTURE_FORMAT, PICTURE_PIXELS),
-        SPYROS_ADVENTURE_WII => (WII_PICTURE_SIZE, WII_PICTURE_FORMAT, WII_PICTURE_PIXELS),
+        GIANTS | SPYROS_ADVENTURE_WII => picture_fields(version),
         _ => return None,
     };
     let mut sections = Vec::new();

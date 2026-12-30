@@ -24,7 +24,9 @@
 //! hats has them as the script does (read the same day).
 
 use crate::copy::Copy;
+use crate::hat_pictures;
 use crate::igz::Objects;
+use crate::output::Output;
 use crate::pak;
 use crate::upgrades::{by_path, entry, quoted, texts, ENGLISH, LANGUAGES, PARAMETER, PARAMETER_MACRO, PARAMETER_NAME, PARAMETER_VALUE, SCRIPT, SET, SET_LIST, TEXT};
 use std::collections::BTreeMap;
@@ -73,19 +75,55 @@ pub const SPYROS_ADVENTURE_WII: Game = Game { root: "files/", setup: "misc/init_
 pub const GIANTS: Game = Game { root: "PS3_GAME/USRDIR/", setup: "character/init_setup.bld", ..SPYROS_ADVENTURE_WII };
 pub const TRAP_TEAM: Game = Game { root: "", number: 0x24, own_number_from: 96, ..GIANTS };
 
+impl Game {
+    /// The number a figure keeps a hat by, from its place in the set.
+    fn number(&self, place: u32) -> u32 {
+        if place < self.own_number_from { place + 1 } else { place }
+    }
+}
+
 /// What a hat adds to each of `STATS`.
 type Bonuses = [u32; STATS.len()];
 
-/// Writes the hats of a copy of a game, their names in `language` or in
-/// English when the game doesn't have it. `Ok(0)`, and no file, for a copy
-/// whose hats don't read. Only a folder that can't be written to is an
-/// error.
-pub fn write(path: &Path, game: &Game, folder: &Path, language: Option<&str>) -> Result<usize, String> {
-    let Some((language, hats)) = read(path, game, language) else {
-        return Ok(0);
-    };
-    std::fs::write(folder.join(FILE), json(language, &hats)).map_err(|_| "Couldn't write the hats into the folder.".to_string())?;
-    Ok(hats.len())
+/// Everything a copy of a game has on its hats, ready to be written.
+pub struct Hats {
+    game: &'static Game,
+    pictures: Option<hat_pictures::Hats>,
+    read: Option<(&'static str, BTreeMap<u32, (String, Bonuses)>)>,
+}
+
+impl Hats {
+    /// The hats of a copy of a game, their names in `language` or in English
+    /// when the game doesn't have it. One with neither a name nor bonuses
+    /// that read is no hat a player can have, a leftover of Giants' such as
+    /// its seven without a name, and isn't drawn, unless none read.
+    pub fn find(path: &Path, game: &'static Game, language: Option<&str>) -> Self {
+        let read = read(path, game, language);
+        let mut pictures = hat_pictures::Hats::find(path, game.root);
+        if let (Some(pictures), Some((_, hats))) = (&mut pictures, &read) {
+            pictures.keep(|place| hats.contains_key(&game.number(place)));
+        }
+        Hats { game, pictures, read }
+    }
+
+    /// How many hats there are to draw, for the progress.
+    pub fn count(&self) -> usize {
+        self.pictures.as_ref().map_or(0, hat_pictures::Hats::count)
+    }
+
+    /// Writes them, telling `done` as each picture is finished, and gives how
+    /// many the list has: 0, and no list, for a copy whose hats don't read.
+    /// Only a folder that can't be written to is an error.
+    pub fn write(self, out: &mut Output, done: &(dyn Fn() + Sync)) -> Result<usize, String> {
+        if let Some(pictures) = self.pictures {
+            pictures.write(|place| self.game.number(place), out, done)?;
+        }
+        let Some((language, hats)) = self.read else {
+            return Ok(0);
+        };
+        std::fs::write(out.folder().join(FILE), json(language, &hats)).map_err(|_| "Couldn't write the hats into the folder.".to_string())?;
+        Ok(hats.len())
+    }
 }
 
 /// The hats that have both a name and bonuses, by their numbers.
@@ -100,7 +138,7 @@ fn read(path: &Path, game: &Game, language: Option<&str>) -> Option<(&'static st
         .into_iter()
         .filter_map(|(place, bonuses)| {
             let name = names.get(place as usize)?.trim();
-            (!name.is_empty()).then(|| (if place < game.own_number_from { place + 1 } else { place }, (name.to_string(), bonuses)))
+            (!name.is_empty()).then(|| (game.number(place), (name.to_string(), bonuses)))
         })
         .collect();
     (!hats.is_empty()).then_some((language, hats))
@@ -180,6 +218,10 @@ mod tests {
     use crate::pak::tests::{build_trap_team, build_wii};
     use crate::upgrades::tests::{language, put, temporary, Build};
 
+    fn write(path: &Path, game: &'static Game, out: &mut Output, language: Option<&str>) -> Result<usize, String> {
+        Hats::find(path, game, language).write(out, &|| ())
+    }
+
     /// A start-up script with a call for each hat: its place, and the
     /// bonuses the call gives itself, by where they are in `STATS`.
     fn setup(version: u32, game: &Game, calls: &[(u32, &[(usize, u32)])]) -> Vec<u8> {
@@ -253,7 +295,7 @@ mod tests {
         for root in ["PS3_GAME/USRDIR", "content"] {
             let game = game.join(root.split('/').next().unwrap());
             put(&game.join(root), &files);
-            assert_eq!(write(&game, &TRAP_TEAM, &game, Some("da")), Ok(3));
+            assert_eq!(write(&game, &TRAP_TEAM, &mut Output::new(&game), Some("da")), Ok(3));
             assert_eq!(
                 std::fs::read_to_string(game.join(FILE)).unwrap(),
                 r#"{"version":1,"language":"da","hats":[
@@ -291,12 +333,12 @@ mod tests {
         let global = build_wii(&[("level.bld", &named(5, 1))], ("ENGLISH.pak", &language(5, &words(&["other", "A hat\n"]))));
         put(&game.join("DATA/files"), &[("permanent/global.bld", global)]);
         // A copy Omoio made for an older version of this program.
-        assert_eq!(write(&game, &SPYROS_ADVENTURE_WII, &game, None), Ok(0));
+        assert_eq!(write(&game, &SPYROS_ADVENTURE_WII, &mut Output::new(&game), None), Ok(0));
         put(&game.join("DATA/files"), &[("misc/Init_Setup.bld", b"IGA\x1a".to_vec())]);
-        assert_eq!(write(&game, &SPYROS_ADVENTURE_WII, &game, None), Ok(0));
+        assert_eq!(write(&game, &SPYROS_ADVENTURE_WII, &mut Output::new(&game), None), Ok(0));
         assert!(!game.join(FILE).exists());
         put(&game.join("DATA/files"), &[("misc/Init_Setup.bld", build_wii(&[("level.bld", &script)], ("ENGLISH.pak", b"words")))]);
-        assert_eq!(write(&game, &SPYROS_ADVENTURE_WII, &game, None), Ok(1));
+        assert_eq!(write(&game, &SPYROS_ADVENTURE_WII, &mut Output::new(&game), None), Ok(1));
         std::fs::remove_dir_all(game).unwrap();
     }
 }
