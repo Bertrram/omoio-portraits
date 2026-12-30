@@ -63,8 +63,37 @@ pub struct Look {
     /// How much of the gleam and the surroundings each place shows, in the
     /// picture's green.
     pub polish: Option<Rc<Texture>>,
+    /// How much each place shines by itself, in its own colour, on top of the
+    /// light that falls on it.
+    pub shine: Option<Rc<Texture>>,
+    /// Colours it takes on more the further it turns from the viewer.
+    pub sheen: Option<Sheen>,
     /// What it mirrors.
     pub surroundings: Option<Surroundings>,
+}
+
+/// Colours that change with how a place faces the viewer, as a beetle's do.
+#[derive(Clone)]
+pub struct Sheen {
+    /// How far turned away each colour is at its fullest, from 0 to 1, in
+    /// that order, starting at 0.
+    pub colours: Vec<(f32, [f32; 3])>,
+    /// How much of the part's own colour they change.
+    pub strength: f32,
+}
+
+impl Sheen {
+    fn at(&self, turned: f32) -> [f32; 3] {
+        let next = self.colours.iter().position(|&(place, _)| place > turned).unwrap_or(self.colours.len());
+        let Some(&(from, colour)) = self.colours.get(next.saturating_sub(1)) else {
+            return [1.0; 3];
+        };
+        let Some(&(to, towards)) = self.colours.get(next) else {
+            return colour;
+        };
+        let part = (turned - from) / (to - from);
+        [0, 1, 2].map(|channel| colour[channel] + (towards[channel] - colour[channel]) * part)
+    }
 }
 
 /// A picture of what is around a part, as a polished ball would show it.
@@ -253,6 +282,10 @@ fn fill(corners: [Corner; 3], look: &Look, side: usize, colours: &mut [[f32; 4]]
             };
             let normal = [0, 1, 2].map(|axis| mix(&|corner| corner.normal[axis]));
             let normal = unit(normal);
+            if let Some(sheen) = &look.sheen {
+                let own = sheen.at(1.0 - normal[2].abs());
+                (0..3).for_each(|channel| colour[channel] *= 1.0 + (own[channel] - 1.0) * sheen.strength);
+            }
             let polish = look.polish.as_ref().map_or(1.0, |polish| sample(polish, on_picture[0], on_picture[1])[1]);
             if let Some(around) = &look.surroundings {
                 // The rows are kept bottom first, so up is further on.
@@ -262,6 +295,7 @@ fn fill(corners: [Corner; 3], look: &Look, side: usize, colours: &mut [[f32; 4]]
                     colour[channel] = (if around.colouring { colour[channel] * (1.0 + shown) } else { colour[channel] + shown }).min(1.0);
                 }
             }
+            let shine = look.shine.as_ref().map_or([0.0; 4], |shine| sample(shine, on_picture[0], on_picture[1]));
             let light = lit(normal, look.glow, look.gleam * polish);
             let under = colours[at];
             if look.cover == Cover::Light {
@@ -271,7 +305,7 @@ fn fill(corners: [Corner; 3], look: &Look, side: usize, colours: &mut [[f32; 4]]
                 continue;
             }
             for channel in 0..3 {
-                let own = (colour[channel].powf(LIFT) * light.0 + light.1).min(1.0);
+                let own = (colour[channel].powf(LIFT) * (light.0 + shine[channel]) + light.1).min(1.0);
                 colours[at][channel] = own * cover + under[channel] * (1.0 - cover);
             }
             colours[at][3] = cover + under[3] * (1.0 - cover);
@@ -322,7 +356,7 @@ mod tests {
     use super::*;
 
     fn look(tint: [f32; 4], cover: Cover) -> Look {
-        Look { picture: None, tint, cover, glow: 0.0, gleam: 0.0, polish: None, surroundings: None }
+        Look { picture: None, tint, cover, glow: 0.0, gleam: 0.0, polish: None, shine: None, sheen: None, surroundings: None }
     }
 
     /// A square `half` to each side of the middle, facing `near`, as far
@@ -379,6 +413,19 @@ mod tests {
         let shown = draw(&[square(1.0, 0.0, holed)]).unwrap();
         assert_eq!(pixel(&shown, MIDDLE - 40, MIDDLE), [0; 4]);
         assert!(matches!(pixel(&shown, MIDDLE + 40, MIDDLE), [0, 100..=255, 0, 255]));
+    }
+
+    #[test]
+    fn a_part_can_give_off_light_and_change_colour_as_it_turns() {
+        let middle = |look| pixel(&draw(&[square(1.0, 0.0, look)]).unwrap(), MIDDLE, MIDDLE);
+        let shining = |picture: Option<Texture>| middle(Look { shine: picture.map(Rc::new), ..look([0.2, 0.2, 0.0, 1.0], Cover::Solid) });
+        let [red, green, ..] = shining(Some(Texture { rgba: vec![0, 255, 0, 255], width: 1, height: 1 }));
+        assert_eq!((red, red < green), (shining(None)[0], true));
+        let sheen = Sheen { colours: vec![(0.0, [0.0, 1.0, 0.0]), (0.5, [0.0, 0.0, 1.0])], strength: 1.0 };
+        assert_eq!([sheen.at(0.0), sheen.at(0.25), sheen.at(0.9)], [[0.0, 1.0, 0.0], [0.0, 0.5, 0.5], [0.0, 0.0, 1.0]]);
+        // The square is turned away by a fifth.
+        let [red, green, blue, _] = middle(Look { sheen: Some(sheen), ..look([1.0; 4], Cover::Solid) });
+        assert!(red == 0 && green > blue && blue > 0, "{green} {blue}");
     }
 
     #[test]

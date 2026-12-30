@@ -129,9 +129,9 @@ const NUMBERS_LIST: usize = 0x14;
 const HAZE: &str = "tfbfxwarp__";
 const SETTING: usize = 0x10;
 
-const NOT_READ: &str = "The hat's model doesn't read.";
+pub const NOT_READ: &str = "The hat's model doesn't read.";
 const NONE_READ: &str = "None of the hats' models read.";
-const NOTHING_SHOWN: &str = "The hat's model has nothing to show.";
+pub const NOTHING_SHOWN: &str = "The hat's model has nothing to show.";
 /// Less than this of every colour is black.
 const BLACK: f32 = 0.03;
 /// How many hats are drawn at once, on a computer with as many cores.
@@ -189,52 +189,61 @@ impl Hats {
     /// Draws every hat, `number` giving a hat's number from its place, and
     /// tells `done` as each is finished. One that doesn't read is passed
     /// over. Only a folder that can't be written to is an error.
-    pub fn write(self, number: impl Fn(u32) -> u32 + Sync, out: &mut Output, done: &(dyn Fn() + Sync)) -> Result<(), String> {
-        let folder = out.folder().join(FOLDER);
-        std::fs::create_dir_all(&folder).map_err(|_| "Couldn't make the folder for the hats' pictures.".to_string())?;
-        // Each thread takes the next hat no other has: only reading the copy
-        // has to wait its turn, as there is one of it.
-        let (copy, next) = (Mutex::new(self.copy), AtomicUsize::new(0));
+    pub fn write(self, number: impl Fn(u32) -> u32, out: &mut Output, done: &(dyn Fn() + Sync)) -> Result<(), String> {
+        let hats: Vec<_> = self.files.into_iter().map(|(place, kept)| (number(place), (place, kept))).collect();
+        let copy = Mutex::new(self.copy);
         let whole = |index: usize| copy.lock().map_err(|_| NOT_READ.to_string())?.whole(index);
-        let draw_some = || -> Result<Vec<(u32, String)>, String> {
-            let mut skipped = Vec::new();
-            while let Some(&(place, ref kept)) = self.files.get(next.fetch_add(1, Ordering::Relaxed)) {
-                let shown = match *kept {
-                    Kept::Own(archive, shop) => {
-                        let shown = whole(archive).and_then(|archive| drawn(&entry(&pak::open(&archive)?, SCRIPT).ok_or(NOT_READ)?, place));
-                        shown.or_else(|why| shop.and_then(|shop| shown_in_shop(&whole(shop).ok()?)).ok_or(why))
-                    }
-                    Kept::Shared => drawn(&self.shared, place),
-                };
-                match shown {
-                    Ok((rgba, width, height)) => super::write(&folder.join(format!("{}.png", number(place))), width, height, &rgba)?,
-                    Err(why) => skipped.push((number(place), why)),
-                }
-                done();
+        let draw = |&(place, ref kept): &(u32, Kept)| match *kept {
+            Kept::Own(archive, shop) => {
+                let shown = whole(archive).and_then(|archive| drawn(&entry(&pak::open(&archive)?, SCRIPT).ok_or(NOT_READ)?, place));
+                shown.or_else(|why| shop.and_then(|shop| shown_in_shop(&whole(shop).ok()?)).ok_or(why))
             }
-            Ok(skipped)
+            Kept::Shared => drawn(&self.shared, place),
         };
-        let threads = std::thread::available_parallelism().map_or(1, usize::from).min(AT_ONCE);
-        let ended: Vec<_> = std::thread::scope(|scope| {
-            let started: Vec<_> = (0..threads).map(|_| scope.spawn(draw_some)).collect();
-            started.into_iter().map(|thread| thread.join()).collect()
-        });
-        let mut skipped = Vec::new();
-        for some in ended {
-            skipped.extend(some.map_err(|_| NOT_READ.to_string())??);
-        }
-        if skipped.len() > 1 && skipped.len() == self.files.len() {
-            // Not damage but a game that keeps its models another way, as
-            // Trap Team may on the Wii U: one line says it.
-            out.skip(FOLDER, NONE_READ);
-            return Ok(());
-        }
-        skipped.sort();
-        for (number, why) in skipped {
-            out.skip(&format!("{FOLDER}/{number}"), &why);
-        }
-        Ok(())
+        write_each(&hats, draw, out, done)
     }
+}
+
+/// Writes the picture `draw` makes of each hat, given with its number, and
+/// tells `done` as each is finished. One it can't make is passed over. Only
+/// a folder that can't be written to is an error.
+pub fn write_each<T: Sync>(hats: &[(u32, T)], draw: impl Fn(&T) -> Result<Shown, String> + Sync, out: &mut Output, done: &(dyn Fn() + Sync)) -> Result<(), String> {
+    let folder = out.folder().join(FOLDER);
+    std::fs::create_dir_all(&folder).map_err(|_| "Couldn't make the folder for the hats' pictures.".to_string())?;
+    // Each thread takes the next hat no other has: only reading the copy
+    // has to wait its turn, as there is one of it.
+    let next = AtomicUsize::new(0);
+    let draw_some = || -> Result<Vec<(u32, String)>, String> {
+        let mut skipped = Vec::new();
+        while let Some((number, hat)) = hats.get(next.fetch_add(1, Ordering::Relaxed)) {
+            match draw(hat) {
+                Ok((rgba, width, height)) => super::write(&folder.join(format!("{number}.png")), width, height, &rgba)?,
+                Err(why) => skipped.push((*number, why)),
+            }
+            done();
+        }
+        Ok(skipped)
+    };
+    let threads = std::thread::available_parallelism().map_or(1, usize::from).min(AT_ONCE);
+    let ended: Vec<_> = std::thread::scope(|scope| {
+        let started: Vec<_> = (0..threads).map(|_| scope.spawn(draw_some)).collect();
+        started.into_iter().map(|thread| thread.join()).collect()
+    });
+    let mut skipped = Vec::new();
+    for some in ended {
+        skipped.extend(some.map_err(|_| NOT_READ.to_string())??);
+    }
+    if skipped.len() > 1 && skipped.len() == hats.len() {
+        // Not damage but a game that keeps its models another way, as
+        // Trap Team may on the Wii U: one line says it.
+        out.skip(FOLDER, NONE_READ);
+        return Ok(());
+    }
+    skipped.sort();
+    for (number, why) in skipped {
+        out.skip(&format!("{FOLDER}/{number}"), &why);
+    }
+    Ok(())
 }
 
 /// The place of the hat a shared script's actor is, named `Hat_(12)` by the
@@ -424,7 +433,7 @@ impl Model<'_> {
     /// behind it.
     fn look(&mut self, settings: &[usize]) -> Option<Look> {
         let objects = self.objects;
-        let mut look = Look { picture: None, tint: [1.0; 4], cover: Cover::Solid, glow: 0.0, gleam: 0.12, polish: None, surroundings: None };
+        let mut look = Look { picture: None, tint: [1.0; 4], cover: Cover::Solid, glow: 0.0, gleam: 0.12, polish: None, shine: None, sheen: None, surroundings: None };
         let mut colouring = false;
         let mut strength = 1.0;
         let mut light = false;

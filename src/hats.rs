@@ -36,6 +36,8 @@ use std::path::Path;
 /// gives it the next number.
 const VERSION: u32 = 1;
 const FILE: &str = "hats.json";
+/// What went wrong when it couldn't be written.
+const NOT_WRITTEN: &str = "Couldn't write the hats into the folder.";
 
 const NAMES: &str = "permanent/global.bld";
 const NAMES_SET: &str = "HatsUI_Names";
@@ -121,7 +123,11 @@ impl Hats {
         let Some((language, hats)) = self.read else {
             return Ok(0);
         };
-        std::fs::write(out.folder().join(FILE), json(language, &hats)).map_err(|_| "Couldn't write the hats into the folder.".to_string())?;
+        let lines = hats.iter().map(|(&id, (name, bonuses))| {
+            let bonuses: Vec<Bonus> = STATS.iter().zip(bonuses).map(|(&(_, stat), &amount)| (stat, amount)).filter(|&(_, amount)| amount > 0).collect();
+            line(id, name, Some(&bonuses), &[])
+        });
+        write_list(out, language, lines)?;
         Ok(hats.len())
     }
 }
@@ -199,17 +205,26 @@ fn names(archive: &[u8], language: Option<&str>) -> Option<(&'static str, Vec<St
     language.and_then(read).or_else(|| read(ENGLISH))
 }
 
-/// The hats as `hats.json`, each on a line of its own.
-fn json(language: &str, hats: &BTreeMap<u32, (String, Bonuses)>) -> String {
-    let lines: Vec<String> = hats
-        .iter()
-        .map(|(id, (name, bonuses))| {
-            let bonuses = STATS.iter().zip(bonuses).filter(|(_, &amount)| amount > 0);
-            let bonuses: Vec<String> = bonuses.map(|((_, stat), amount)| format!("{{\"stat\":\"{stat}\",\"amount\":{amount}}}")).collect();
-            format!("{{\"id\":{id},\"name\":{},\"bonuses\":[{}]}}", quoted(name), bonuses.join(","))
-        })
-        .collect();
-    format!("{{\"version\":{VERSION},\"language\":{},\"hats\":[\n{}\n]}}\n", quoted(language), lines.join(",\n"))
+/// A stat as `hats.json` names it, and what a hat adds to it.
+pub type Bonus = (&'static str, u32);
+
+/// A hat's line in `hats.json`: what it adds to the four stats every game
+/// has, `None` for a hat that adds only to others, and to those others.
+pub fn line(id: u32, name: &str, bonuses: Option<&[Bonus]>, more: &[Bonus]) -> String {
+    let list = |field: &str, bonuses: &[Bonus]| {
+        let bonuses: Vec<String> = bonuses.iter().map(|(stat, amount)| format!("{{\"stat\":\"{stat}\",\"amount\":{amount}}}")).collect();
+        format!(",\"{field}\":[{}]", bonuses.join(","))
+    };
+    let bonuses = bonuses.map_or(String::new(), |bonuses| list("bonuses", bonuses));
+    let more = if more.is_empty() { String::new() } else { list("more", more) };
+    format!("{{\"id\":{id},\"name\":{}{bonuses}{more}}}", quoted(name))
+}
+
+/// Writes the hats' lines as `hats.json`.
+pub fn write_list(out: &Output, language: &str, lines: impl Iterator<Item = String>) -> Result<(), String> {
+    let lines: Vec<String> = lines.collect();
+    let list = format!("{{\"version\":{VERSION},\"language\":{},\"hats\":[\n{}\n]}}\n", quoted(language), lines.join(",\n"));
+    std::fs::write(out.folder().join(FILE), list).map_err(|_| NOT_WRITTEN.to_string())
 }
 
 #[cfg(test)]
