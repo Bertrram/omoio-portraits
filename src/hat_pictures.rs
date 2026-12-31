@@ -80,6 +80,14 @@ const PART_SHAPE: usize = 0x0c;
 const PART_ENTITY: usize = 0x14;
 const NO_ENTITY: u16 = 0xffff;
 const ENTITIES: &str = "EntityList";
+/// Where Trap Team's actor has its model, that model's body what it is made
+/// of, and that its lists of parts and of what moves them.
+const TRAP_TEAM_MODEL: usize = 0xec;
+const BODY_CONTENTS: usize = 0x30;
+const CONTENTS_PARTS: usize = 0x14;
+const CONTENTS_ENTITIES: usize = 0x18;
+/// The body of a model that is only there to hang others on.
+const UNSEEN: &str = "inviso.ma";
 const ENTITY_TRANSFORM: usize = 0x08;
 const ENTITY_ABOVE: usize = 0x10;
 const MATERIAL_LOOKS: usize = 0x24;
@@ -90,6 +98,7 @@ const LOOK_ITEMS: usize = 0x10;
 /// Spyro's Adventure keeps all its hats in one script. The actor points to
 /// its hat's model at 0xDC and that to its body at 0x14.
 const ALL_HATS: &str = "permanent/global.bld";
+const MODEL: &str = "tfbPhysicsModel";
 const ACTOR_MODEL: usize = 0xdc;
 const MODEL_BODY: usize = 0x14;
 
@@ -301,20 +310,48 @@ fn model(script: &[u8], place: u32) -> Option<Vec<Part>> {
     let own = format!("Hat_{place:03}");
     let named = |name: &str| name.eq_ignore_ascii_case(&own) || shared_place(name) == Some(place);
     let actor = objects.of_kind(ACTOR).find(|&actor| objects.name(actor).is_some_and(named))?;
-    let mut model = Model { objects: &objects, pictures: HashMap::new(), parts: Vec::new(), giants: false, one_script: false };
+    let mut model = Model::new(&objects);
     if let Some(parts) = objects.of_kind(PARTS).next() {
-        model.drawables(&objects.list(parts)?)?;
+        model.drawables(parts, objects.of_kind(ENTITIES).next())?;
     } else if objects.name(actor).and_then(shared_place).is_some() {
         model.one_script = true;
         let body = objects.object(objects.object(actor, ACTOR_MODEL)?, MODEL_BODY)?;
         model.node(objects.object(body, BODY_NODE)?, AS_IT_IS, 0)?;
     } else {
-        model.giants = true;
-        for body in objects.of_kind(BODY) {
-            if let Some(node) = objects.object(body, BODY_NODE) {
-                model.node(node, AS_IT_IS, 0)?;
-            }
+        model.bodies()?;
+    }
+    sensible(model.parts)
+}
+
+/// The parts of a model of Giants', from a script with the actor `own`.
+pub fn giants_model(script: &[u8], own: &str) -> Option<Vec<Part>> {
+    let objects = Objects::scripts(script)?;
+    objects.of_kind(ACTOR).find(|&actor| objects.name(actor) == Some(own))?;
+    let mut model = Model::new(&objects);
+    model.bodies()?;
+    sensible(model.parts)
+}
+
+/// The parts of the model of Trap Team's actor `own`, or with `together`
+/// those of every actor in its script: a trinket that moves is several,
+/// each with a model, its own often one that isn't seen.
+pub fn trap_team_model(script: &[u8], own: &str, together: bool) -> Option<Vec<Part>> {
+    let objects = Objects::scripts(script)?;
+    let is_own = |&actor: &usize| objects.name(actor) == Some(own);
+    objects.of_kind(ACTOR).find(is_own)?;
+    let mut model = Model::new(&objects);
+    let mut drawn = Vec::new();
+    for actor in objects.of_kind(ACTOR).filter(|actor| together || is_own(actor)) {
+        let Some(kept) = objects.object(actor, TRAP_TEAM_MODEL).filter(|&kept| objects.kind(kept) == Some(MODEL)) else {
+            continue;
+        };
+        let body = objects.object(kept, MODEL_BODY)?;
+        if drawn.contains(&body) || objects.name(body).is_some_and(|name| name.ends_with(UNSEEN)) {
+            continue;
         }
+        drawn.push(body);
+        let contents = objects.object(body, BODY_CONTENTS)?;
+        model.drawables(objects.object(contents, CONTENTS_PARTS)?, objects.object(contents, CONTENTS_ENTITIES))?;
     }
     sensible(model.parts)
 }
@@ -367,7 +404,22 @@ struct Model<'a> {
     one_script: bool,
 }
 
-impl Model<'_> {
+impl<'a> Model<'a> {
+    fn new(objects: &'a Objects<'a>) -> Self {
+        Model { objects, pictures: HashMap::new(), parts: Vec::new(), giants: false, one_script: false }
+    }
+
+    /// Every body of one of Giants' scripts.
+    fn bodies(&mut self) -> Option<()> {
+        self.giants = true;
+        for body in self.objects.of_kind(BODY) {
+            if let Some(node) = self.objects.object(body, BODY_NODE) {
+                self.node(node, AS_IT_IS, 0)?;
+            }
+        }
+        Some(())
+    }
+
     /// Giants' tree, from one of its nodes down.
     fn node(&mut self, node: usize, above: Rows, depth: usize) -> Option<()> {
         let objects = self.objects;
@@ -392,10 +444,11 @@ impl Model<'_> {
         Some(())
     }
 
-    /// Trap Team's list of parts.
-    fn drawables(&mut self, drawables: &[usize]) -> Option<()> {
+    /// Trap Team's list of parts, and the one of what moves them.
+    fn drawables(&mut self, drawables: usize, entities: Option<usize>) -> Option<()> {
         let objects = self.objects;
-        let entities = objects.of_kind(ENTITIES).next().map_or(Some(Vec::new()), |list| objects.list(list))?;
+        let drawables = objects.list(drawables)?;
+        let entities = entities.map_or(Some(Vec::new()), |list| objects.list(list))?;
         for &drawable in drawables.iter().take(MOST_PARTS + 1) {
             if objects.kind(drawable) != Some(PART) {
                 return None;
@@ -556,7 +609,7 @@ impl Model<'_> {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::pak::tests::{build_trap_team, build_wii};
     use crate::upgrades::tests::{put, temporary, Build};
@@ -613,26 +666,44 @@ mod tests {
         build.add(BODY, "a hat", &[(BODY_NODE, group)])
     }
 
-    /// The script of a hat of one colour, for the actor `Hat_<place>`.
-    fn hat(version: u32, place: u32, colour: u16) -> Vec<u8> {
-        let mut build = Build::new(version);
-        build.add(ACTOR, &format!("Hat_{place:03}"), &[]);
-        let texture = texture(&mut build, colour);
-        let segment = segment(&mut build);
+    /// The model of a square of one colour: a body in Giants, and the list
+    /// of its parts in Trap Team.
+    fn square(build: &mut Build, colour: u16) -> u32 {
+        let texture = texture(build, colour);
+        let segment = segment(build);
         let segments = build.list("igNodeList", &[segment]);
         let shape = build.add(SHAPE, "", &[(SHAPE_LIST, segments)]);
-        let bind = build.add(BINDS[usize::from(version == 6)], "", &[(BIND_TEXTURE, texture)]);
-        if version == 6 {
-            body(&mut build, shape, bind);
-        } else {
-            let [_, items] = build.block(&bind.to_be_bytes());
-            let look = build.add(LOOK, "", &[(8, 1), (LOOK_ITEMS, items)]);
-            let looks = build.list("igNodeList", &[look]);
-            let material = build.add("tfbRuntimeMaterial", "", &[(MATERIAL_LOOKS, looks)]);
-            let part = build.add(PART, "", &[(PART_MATERIAL, material), (PART_SHAPE, shape), (PART_ENTITY, 0xffff_0000)]);
-            build.list(PARTS, &[part]);
+        let bind = build.add(BINDS[usize::from(build.version() == 6)], "", &[(BIND_TEXTURE, texture)]);
+        if build.version() == 6 {
+            return body(build, shape, bind);
         }
+        let [_, items] = build.block(&bind.to_be_bytes());
+        let look = build.add(LOOK, "", &[(8, 1), (LOOK_ITEMS, items)]);
+        let looks = build.list("igNodeList", &[look]);
+        let material = build.add("tfbRuntimeMaterial", "", &[(MATERIAL_LOOKS, looks)]);
+        let part = build.add(PART, "", &[(PART_MATERIAL, material), (PART_SHAPE, shape), (PART_ENTITY, 0xffff_0000)]);
+        build.list(PARTS, &[part])
+    }
+
+    /// The script of a thing of one colour, for the actor `actor`.
+    pub fn thing(version: u32, actor: &str, colour: u16) -> Vec<u8> {
+        let mut build = Build::new(version);
+        build.add(ACTOR, actor, &[]);
+        square(&mut build, colour);
         build.finish()
+    }
+
+    /// Adds an actor of Trap Team's whose model has this body and colour.
+    pub fn add_actor(build: &mut Build, actor: &str, body: &str, colour: u16) {
+        let parts = square(build, colour);
+        let contents = build.add("tfbBodyEntityInfo", "", &[(CONTENTS_PARTS, parts)]);
+        let body = build.add(BODY, body, &[(BODY_CONTENTS, contents)]);
+        let model = build.add(MODEL, "a model", &[(MODEL_BODY, body)]);
+        build.add(ACTOR, actor, &[(TRAP_TEAM_MODEL, model)]);
+    }
+
+    fn hat(version: u32, place: u32, colour: u16) -> Vec<u8> {
+        thing(version, &format!("Hat_{place:03}"), colour)
     }
 
     /// The script of all the hats of Spyro's Adventure, with these colours.
@@ -650,14 +721,18 @@ mod tests {
         build.finish()
     }
 
-    const RED: u16 = 0xf800;
-    const GREEN: u16 = 0x07e0;
-    const BLUE: u16 = 0x001f;
+    pub const RED: u16 = 0xf800;
+    pub const GREEN: u16 = 0x07e0;
+    pub const BLUE: u16 = 0x001f;
 
     /// Which of the three colours is the strongest in the middle of a hat's
     /// picture, and that its corner is clear.
     fn seen(folder: &Path, number: u32) -> Option<u16> {
-        let file = std::fs::File::open(folder.join(format!("{FOLDER}/{number}.png"))).ok()?;
+        colour_of(&folder.join(format!("{FOLDER}/{number}.png")))
+    }
+
+    pub fn colour_of(picture: &Path) -> Option<u16> {
+        let file = std::fs::File::open(picture).ok()?;
         let mut reader = png::Decoder::new(std::io::BufReader::new(file)).read_info().unwrap();
         let mut rgba = vec![0; reader.output_buffer_size().unwrap()];
         let picture = reader.next_frame(&mut rgba).unwrap();

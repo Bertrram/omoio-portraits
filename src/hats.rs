@@ -29,7 +29,7 @@ use crate::igz::Objects;
 use crate::output::Output;
 use crate::pak;
 use crate::upgrades::{by_path, entry, quoted, texts, ENGLISH, LANGUAGES, PARAMETER, PARAMETER_MACRO, PARAMETER_NAME, PARAMETER_VALUE, SCRIPT, SET, SET_LIST, TEXT};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
 /// The format of `hats.json`. A change an older reader of it would get wrong
@@ -39,7 +39,7 @@ const FILE: &str = "hats.json";
 /// What went wrong when it couldn't be written.
 const NOT_WRITTEN: &str = "Couldn't write the hats into the folder.";
 
-const NAMES: &str = "permanent/global.bld";
+pub const NAMES: &str = "permanent/global.bld";
 const NAMES_SET: &str = "HatsUI_Names";
 const MACRO: &str = "Game - Add Hat Buff";
 const CODE: &str = "OpCodeList";
@@ -61,7 +61,7 @@ const MOST: u32 = 100;
 
 /// What differs between the games.
 pub struct Game {
-    root: &'static str,
+    pub root: &'static str,
     /// The archive with the start-up script.
     setup: &'static str,
     /// Where a plain number is in its stack.
@@ -193,16 +193,27 @@ fn names(archive: &[u8], language: Option<&str>) -> Option<(&'static str, Vec<St
     let pak = pak::open(archive).ok()?;
     let script = entry(&pak, SCRIPT)?;
     let script = Objects::scripts(&script)?;
-    let set = script.of_kind(SET).find(|&set| script.name(set) == Some(NAMES_SET))?;
+    let (language, words) = words(&pak, &script, language)?;
+    Some((language, set_texts(&script, &words, NAMES_SET)?))
+}
+
+/// Every text of an archive's script by where its object is, in the language
+/// asked for or in English, and which.
+pub fn words(pak: &pak::Pak, script: &Objects, language: Option<&str>) -> Option<(&'static str, HashMap<usize, String>)> {
     let mut all: Vec<usize> = script.of_kind(TEXT).collect();
     all.sort_unstable();
-    let named = script.list(script.object(set, SET_LIST)?)?.iter().map(|text| all.binary_search(text).ok()).collect::<Option<Vec<_>>>()?;
     let read = |wanted: &str| {
         let &(code, name) = LANGUAGES.iter().find(|(code, _)| *code == wanted)?;
-        let texts = texts(&entry(&pak, &format!("{name}.pak"))?).filter(|texts| texts.len() == all.len())?;
-        Some((code, named.iter().map(|&at| texts[at].clone()).collect()))
+        let texts = texts(&entry(pak, &format!("{name}.pak"))?).filter(|texts| texts.len() == all.len())?;
+        Some((code, all.iter().copied().zip(texts).collect()))
     };
     language.and_then(read).or_else(|| read(ENGLISH))
+}
+
+/// The texts of the set called `named`, in their places.
+pub fn set_texts(script: &Objects, words: &HashMap<usize, String>, named: &str) -> Option<Vec<String>> {
+    let set = script.of_kind(SET).find(|&set| script.name(set) == Some(named))?;
+    script.list(script.object(set, SET_LIST)?)?.iter().map(|text| words.get(text).cloned()).collect()
 }
 
 /// A stat as `hats.json` names it, and what a hat adds to it.

@@ -957,16 +957,19 @@ fn trap_team(game: &Path, out: &mut Output, language: Option<&str>) -> Result<()
         })
         .collect();
     out.make_folder()?;
-    // The hats and the upgrades come last, a step for each.
+    // The hats, the trinkets and treasures and the upgrades come last, a step
+    // for each.
     let characters = upgrades::Characters::find(game, &upgrades::TRAP_TEAM);
     let hats = hats::Hats::find(game, &hats::TRAP_TEAM, language);
-    let steps = wanted.len() + hats.count() + count(&characters);
+    let finds = finds::Finds::trap_team(game, language);
+    let steps = wanted.len() + hats.count() + count_finds(&finds) + count(&characters);
     for (done, (archive, file, name)) in wanted.iter().enumerate() {
         println!("progress {done} {steps}");
         let names: Vec<String> = std::iter::once(name.clone()).chain(names::trap_team_bottom(name)).collect();
         out.add_same(&names, shown_file(archive, file))?;
     }
     let done = write_hats(hats, out, wanted.len(), steps)?;
+    let done = write_finds(finds, out, done, steps)?;
     write_upgrades(characters, out.folder(), language, done, steps)
 }
 
@@ -974,10 +977,11 @@ fn giants(game: &Path, bytes: &[u8], out: &mut Output, language: Option<&str>) -
     let pictures = screen_pictures(bytes)?;
     out.make_folder()?;
     // The element symbols and the Giant badge come next, a step each, then
-    // the hats and the upgrades, a step for each.
+    // the hats, the treasures and the upgrades, a step for each.
     let characters = upgrades::Characters::find(game, &upgrades::GIANTS);
     let hats = hats::Hats::find(game, &hats::GIANTS, language);
-    let steps = pictures.len() + 2 + hats.count() + count(&characters);
+    let finds = finds::Finds::giants(game, language);
+    let steps = pictures.len() + 2 + hats.count() + count_finds(&finds) + count(&characters);
     for (done, picture) in pictures.iter().enumerate() {
         println!("progress {done} {steps}");
         if let Some((id, variant)) = names::giants(&picture.source) {
@@ -989,6 +993,7 @@ fn giants(game: &Path, bytes: &[u8], out: &mut Output, language: Option<&str>) -
     println!("progress {} {steps}", pictures.len() + 1);
     giant_badge(game, out)?;
     let done = write_hats(hats, out, pictures.len() + 2, steps)?;
+    let done = write_finds(finds, out, done, steps)?;
     write_upgrades(characters, out.folder(), language, done, steps)
 }
 
@@ -1003,6 +1008,19 @@ fn write_hats(hats: hats::Hats, out: &mut Output, done: usize, steps: usize) -> 
     let after = done + hats.count();
     println!("progress {done} {steps}");
     hats.write(out, &counted(done, steps))?;
+    Ok(after)
+}
+
+fn count_finds(finds: &Option<finds::Finds>) -> usize {
+    finds.as_ref().map_or(0, finds::Finds::count)
+}
+
+/// The same for the trinkets and the Legendary Treasures.
+fn write_finds(finds: Option<finds::Finds>, out: &mut Output, done: usize, steps: usize) -> Result<usize, String> {
+    let after = done + count_finds(&finds);
+    if let Some(finds) = finds {
+        finds.write(out, &counted(done, steps))?;
+    }
     Ok(after)
 }
 
