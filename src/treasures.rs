@@ -151,11 +151,9 @@ fn in_a_language(language: Option<&str>, read: impl Fn(&str) -> Option<Texts>) -
     language.and_then(&read).or_else(|| read(ENGLISH))
 }
 
-/// The treasure of this tracker with no more than its number and its name,
-/// if it has one.
+/// The treasure of this tracker, with no more than its number and its name.
 fn named(tracker: &str, names: &HashMap<String, String>) -> Option<Find> {
-    let name = names.get(tracker).map(|name| name.trim()).filter(|name| !name.is_empty())?;
-    Some(Find { id: fnv1a(&tracker.to_ascii_lowercase()), name: name.to_string(), ..Find::default() })
+    Find::named(fnv1a(&tracker.to_ascii_lowercase()), names.get(tracker)?)
 }
 
 fn stat_name(stat: &str) -> Option<&'static str> {

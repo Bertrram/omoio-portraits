@@ -2,7 +2,7 @@
 //! `trinkets.json` and `treasures.json` with a picture of each beside them,
 //! `trinkets/<id>.png` and `treasures/<id>.png`. The README says what is in
 //! the files. Trap Team's and Giants' are read here, and those of the later
-//! games beside their hats.
+//! games in `treasures`.
 //!
 //! Trap Team calls its trinkets baubles. Their names are a set of its
 //! `permanent/global.bld`, as the hats' are, and a trinket's number is its
@@ -200,7 +200,7 @@ impl Kind {
 
 impl Find {
     /// One with only its number and its name, or none without a name.
-    fn named(id: u32, name: &str) -> Option<Self> {
+    pub fn named(id: u32, name: &str) -> Option<Self> {
         let name = name.trim();
         (!name.is_empty()).then(|| Find { id, name: name.to_string(), ..Find::default() })
     }

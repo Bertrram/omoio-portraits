@@ -54,7 +54,9 @@
 //! From the same three, SWAP Force, SuperChargers and Imaginators it writes
 //! what each hat does, `hats.json`, and draws a picture of each from its
 //! model, `hats/<number>.png` (see `hats`, `hat_pictures`,
-//! `swap_force_hats` and `imaginators_hats`).
+//! `swap_force_hats` and `imaginators_hats`). From the games that have them it
+//! writes their trinkets and Legendary Treasures too, `trinkets.json` and
+//! `treasures.json`, with a picture of each (see `finds` and `treasures`).
 //! Nothing is downloaded: every picture comes from the user's own files.
 //!
 //! A third way is for working out a game that isn't known yet:

@@ -149,6 +149,9 @@ The names are in the language asked for, or in English.
   `health`, or `critical_damage`, how much harder a critical hit is. `bonuses`
   is left out for a hat that adds only to those, so what another game says it
   adds isn't taken away.
+- `where`, only in SWAP Force's file, is the game's own sentence on where the
+  hat is found: its level, its shop or what to do for it. It is left out for a
+  hat the game has none for in that language, as one has in German.
 
 In Spyro's Adventure, Giants and Trap Team the numbers are the ones the game
 adds up, from its start-up script. For a few hats its shop says something else. The hats are read from
@@ -200,6 +203,55 @@ Imaginators it has no picture and is named as skipped. The headgear
 Imaginators has for created characters isn't read, as no figure keeps a
 number for it. This was worked out from the games' files, 30 and 31 December
 2026.
+
+### Trinkets and Legendary Treasures
+
+From Trap Team `pictures` writes its 33 trinkets, `trinkets.json`, and from
+Giants, SWAP Force, Trap Team and SuperChargers the Legendary Treasures,
+`treasures.json`: 16, 48, 21 and 60. In Giants they are the parts for the
+ship. The names are in the language asked for, or in English.
+
+```json
+{"version":1,"language":"en","trinkets":[{"id":0,"name":"A trinket"}]}
+{"version":1,"language":"en","treasures":[
+{"id":314,"name":"A treasure","level":"A level"},
+{"id":4294967295,"name":"Another","where":"The game's own sentence","adds":[{"stat":"luck","amount":15}],"price":900,"rank":37}
+]}
+```
+
+- `version` is the format's, as for the upgrades.
+- `id` is a trinket's place in the game's list, from 0, which a figure keeps
+  one more than. A treasure's is the number of its level in Trap Team, 300 to
+  327, and the part's place from 0 in Giants. SWAP Force and SuperChargers
+  don't number them, so theirs is the 32-bit FNV-1a hash of the name the
+  game's list has for them, in small letters. It is the same in every
+  language.
+- `level` is the level it is in, by the game's own name, in Trap Team and
+  Giants.
+- `where` is SWAP Force's own sentence on where it is found.
+- `adds` is what SWAP Force's treasures add while they are on show, in the
+  hats' stats and these: `luck`, `gold`, `experience`, `pickup_range`, `food`,
+  `ranged_armor`, `melee_armor`, `elemental_strength`, `elemental_armor`,
+  `elemental_luck` and `elemental_food`.
+- `price` in gold and `rank`, the Portal Master rank it takes, are only for
+  the 17 SWAP Force's shop sells. The game has a price for things that lie in
+  a level too, which nobody pays, so it isn't written.
+
+All but `id` and `name` are left out when the game doesn't say, or when they
+don't read.
+
+Each has a picture, `trinkets/<id>.png` or `treasures/<id>.png`, square and on
+a clear ground. Trap Team's and Giants' are drawn from the models as the hats
+are, 256 pixels wide. SWAP Force and SuperChargers have flat pictures, which
+are written at the size the game keeps them, 160 and 120 pixels, one of them
+356. One that doesn't read is named as `skipped treasures/<id> <why>`, and has
+its line in the list all the same. Like the hats' pictures they aren't counted
+in `done <written>`.
+
+This was worked out from Trap Team and Giants on the PS3 and SWAP Force and
+SuperChargers on the Wii U, 30 and 31 December 2026. The same games on the
+other console haven't been tried. What a player has found is in the save, which
+this program doesn't read.
 
 ### Skylanders Imaginators
 
