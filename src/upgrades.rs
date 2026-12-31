@@ -71,8 +71,8 @@ const STACK_LIST: usize = 0x14;
 pub const SET: &str = "ScriptSet";
 pub const SET_LIST: usize = 0x18;
 pub const TEXT: &str = "StringInfo";
-const SPRITE: &str = "tfbSpriteInfo";
-const SPRITE_SOURCE: &str = "AnimatableTextureDataInfo";
+pub const SPRITE: &str = "tfbSpriteInfo";
+pub const SPRITE_SOURCE: &str = "AnimatableTextureDataInfo";
 pub const SCRIPT: &str = "level.bld";
 const TEXTS_START: usize = 4;
 /// Files numbered like a character's that never are one: Trap Team's music
@@ -451,10 +451,7 @@ impl Lists {
         let names = set("unlock names")?.iter().map(text).collect::<Option<Vec<_>>>()?;
         let descriptions = set("unlock descriptions")?.iter().map(text).collect::<Option<Vec<_>>>()?;
         let path = |number: u8| Some((text(given.get(format!("upgrade path {number} name").as_str())?)?, text(given.get(format!("upgrade path {number} desc").as_str())?)?));
-        let picture = |&sprite: &usize| {
-            let source = script.object(sprite, game.sprite_source).filter(|_| script.kind(sprite) == Some(SPRITE))?;
-            script.name(source).filter(|_| script.kind(source) == Some(SPRITE_SOURCE)).map(str::to_string)
-        };
+        let picture = |&sprite: &usize| game.source(&script, sprite).map(str::to_string);
         let lists = Lists {
             pictures: set("unlock images").unwrap_or_default().iter().map(picture).collect(),
             paths: [path(1)?, path(2)?],
@@ -492,6 +489,12 @@ pub fn texts(bytes: &[u8]) -> Option<Vec<String>> {
 }
 
 impl Game {
+    /// The name of the picture a sprite of the game's shows.
+    pub fn source<'a>(&self, script: &'a igz::Objects, sprite: usize) -> Option<&'a str> {
+        let source = script.object(sprite, self.sprite_source).filter(|_| script.kind(sprite) == Some(SPRITE))?;
+        script.name(source).filter(|_| script.kind(source) == Some(SPRITE_SOURCE))
+    }
+
     /// A text without the space around it, its buttons named.
     fn worded(&self, text: &str, english: &str) -> String {
         let mut out = String::new();
@@ -618,7 +621,7 @@ pub mod tests {
     use crate::pak::tests::{build_trap_team, build_wii};
     use std::path::PathBuf;
 
-    const KINDS: [&str; 37] = [
+    const KINDS: [&str; 39] = [
         "OpDefineMacro",
         PARAMETER,
         STACK,
@@ -639,6 +642,8 @@ pub mod tests {
         "tfbPhysicsModel",
         "tfbPhysicsBody",
         "tfbBodyEntityInfo",
+        "BoneAttachInfo",
+        "CIridescentParametersAttr",
         "igGroup",
         "igTransform",
         "igNodeList",
@@ -711,11 +716,15 @@ pub mod tests {
 
         /// A texture with a picture of this format and size.
         pub fn texture(&mut self, format: u32, side: u32, pixels: &[u8]) -> u32 {
+            let picture = self.picture("a picture", format, side, pixels);
+            self.add(TEXT, "a texture", &[(0x30, picture)])
+        }
+
+        pub fn picture(&mut self, name: &str, format: u32, side: u32, pixels: &[u8]) -> u32 {
             self.format = format;
             let pixels = self.numbered(pixels);
             let fields = if self.version == 5 { [(0x0c, side << 16 | side), (0x24, pixels)] } else { [(0x30, side << 16 | side), (0x48, pixels)] };
-            let picture = self.add("igImage2", "a picture", &fields);
-            self.add(TEXT, "a texture", &[(0x30, picture)])
+            self.add("igImage2", name, &fields)
         }
 
         pub fn add(&mut self, kind: &str, name: &str, fields: &[(usize, u32)]) -> u32 {

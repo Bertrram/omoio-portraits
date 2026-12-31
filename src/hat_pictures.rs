@@ -31,6 +31,7 @@
 use crate::copy::Copy;
 use crate::edge::{self, Mesh};
 use crate::igz::Objects;
+use crate::imaginators_hats::sheen;
 use crate::output::{Output, Shown};
 use crate::pak;
 use crate::render::{draw, Cover, Look, Part, Surroundings, Texture};
@@ -88,6 +89,11 @@ const CONTENTS_PARTS: usize = 0x14;
 const CONTENTS_ENTITIES: usize = 0x18;
 /// The body of a model that is only there to hang others on.
 const UNSEEN: &str = "inviso.ma";
+/// Where a model has its list of places to hang others on, and those where
+/// they are and how they are turned.
+const MODEL_HANGERS: usize = 0x28;
+const HANGER_PLACE: usize = 0x24;
+const HANGER_TIP: usize = 0x30;
 const ENTITY_TRANSFORM: usize = 0x08;
 const ENTITY_ABOVE: usize = 0x10;
 const MATERIAL_LOOKS: usize = 0x24;
@@ -135,6 +141,7 @@ const THROUGH: &str = "igBlendStateAttr";
 /// How what shows through is put on what is behind: with 1 for the second
 /// word it is added to it.
 const BLEND: &str = "igBlendFunctionAttr";
+const SHEEN: &str = "CIridescentParametersAttr";
 const ADDED: u32 = 1;
 const NUMBERS: &str = "igShaderParametersAttr";
 const NUMBERS_LIST: usize = 0x14;
@@ -312,37 +319,35 @@ fn model(script: &[u8], place: u32) -> Option<Vec<Part>> {
     let actor = objects.of_kind(ACTOR).find(|&actor| objects.name(actor).is_some_and(named))?;
     let mut model = Model::new(&objects);
     if let Some(parts) = objects.of_kind(PARTS).next() {
-        model.drawables(parts, objects.of_kind(ENTITIES).next())?;
+        model.drawables(parts, objects.of_kind(ENTITIES).next(), &AS_IT_IS)?;
     } else if objects.name(actor).and_then(shared_place).is_some() {
         model.one_script = true;
         let body = objects.object(objects.object(actor, ACTOR_MODEL)?, MODEL_BODY)?;
         model.node(objects.object(body, BODY_NODE)?, AS_IT_IS, 0)?;
     } else {
-        model.bodies()?;
+        model.giants = true;
+        for body in objects.of_kind(BODY) {
+            if let Some(node) = objects.object(body, BODY_NODE) {
+                model.node(node, AS_IT_IS, 0)?;
+            }
+        }
     }
-    sensible(model.parts)
-}
-
-/// The parts of a model of Giants', from a script with the actor `own`.
-pub fn giants_model(script: &[u8], own: &str) -> Option<Vec<Part>> {
-    let objects = Objects::scripts(script)?;
-    objects.of_kind(ACTOR).find(|&actor| objects.name(actor) == Some(own))?;
-    let mut model = Model::new(&objects);
-    model.bodies()?;
     sensible(model.parts)
 }
 
 /// The parts of the model of Trap Team's actor `own`, or with `together`
 /// those of every actor in its script: a trinket that moves is several,
-/// each with a model, its own often one that isn't seen.
+/// each with a model, hung on its own, which often isn't seen itself.
 pub fn trap_team_model(script: &[u8], own: &str, together: bool) -> Option<Vec<Part>> {
     let objects = Objects::scripts(script)?;
     let is_own = |&actor: &usize| objects.name(actor) == Some(own);
-    objects.of_kind(ACTOR).find(is_own)?;
-    let mut model = Model::new(&objects);
+    let model_of = |actor: usize| objects.object(actor, TRAP_TEAM_MODEL).filter(|&kept| objects.kind(kept) == Some(MODEL));
+    let own_model = model_of(objects.of_kind(ACTOR).find(is_own)?)?;
+    let hung = hanger(&objects, own_model).unwrap_or(AS_IT_IS);
+    let mut model = Model { sheens: true, ..Model::new(&objects) };
     let mut drawn = Vec::new();
     for actor in objects.of_kind(ACTOR).filter(|actor| together || is_own(actor)) {
-        let Some(kept) = objects.object(actor, TRAP_TEAM_MODEL).filter(|&kept| objects.kind(kept) == Some(MODEL)) else {
+        let Some(kept) = model_of(actor) else {
             continue;
         };
         let body = objects.object(kept, MODEL_BODY)?;
@@ -351,9 +356,20 @@ pub fn trap_team_model(script: &[u8], own: &str, together: bool) -> Option<Vec<P
         }
         drawn.push(body);
         let contents = objects.object(body, BODY_CONTENTS)?;
-        model.drawables(objects.object(contents, CONTENTS_PARTS)?, objects.object(contents, CONTENTS_ENTITIES))?;
+        let place = if is_own(&actor) { AS_IT_IS } else { hung };
+        model.drawables(objects.object(contents, CONTENTS_PARTS)?, objects.object(contents, CONTENTS_ENTITIES), &place)?;
     }
     sensible(model.parts)
+}
+
+/// Where a model has others hung on it, the first of its places for that:
+/// how far it is moved, and how it is tipped back, in degrees.
+fn hanger(objects: &Objects, model: usize) -> Option<Rows> {
+    let first = *objects.list(objects.object(model, MODEL_HANGERS)?)?.first()?;
+    let number = |field: usize| objects.float(first, field).filter(|number| number.is_finite());
+    let (sine, cosine) = number(HANGER_TIP)?.to_radians().sin_cos();
+    let moved = [number(HANGER_PLACE)?, number(HANGER_PLACE + 4)?, number(HANGER_PLACE + 8)?];
+    Some([[1.0, 0.0, 0.0], [0.0, cosine, -sine], [0.0, sine, cosine], moved])
 }
 
 /// The parts, unless they are none or more than any hat has, as a damaged
@@ -402,22 +418,14 @@ struct Model<'a> {
     giants: bool,
     /// Whether it is Spyro's Adventure's, where all hats share a script.
     one_script: bool,
+    /// Whether colours that change as a part turns are drawn. The hats have
+    /// been without them, and look as they should.
+    sheens: bool,
 }
 
 impl<'a> Model<'a> {
     fn new(objects: &'a Objects<'a>) -> Self {
-        Model { objects, pictures: HashMap::new(), parts: Vec::new(), giants: false, one_script: false }
-    }
-
-    /// Every body of one of Giants' scripts.
-    fn bodies(&mut self) -> Option<()> {
-        self.giants = true;
-        for body in self.objects.of_kind(BODY) {
-            if let Some(node) = self.objects.object(body, BODY_NODE) {
-                self.node(node, AS_IT_IS, 0)?;
-            }
-        }
-        Some(())
+        Model { objects, pictures: HashMap::new(), parts: Vec::new(), giants: false, one_script: false, sheens: false }
     }
 
     /// Giants' tree, from one of its nodes down.
@@ -444,8 +452,9 @@ impl<'a> Model<'a> {
         Some(())
     }
 
-    /// Trap Team's list of parts, and the one of what moves them.
-    fn drawables(&mut self, drawables: usize, entities: Option<usize>) -> Option<()> {
+    /// Trap Team's list of parts, and the one of what moves them, all of it
+    /// put in `place`.
+    fn drawables(&mut self, drawables: usize, entities: Option<usize>, place: &Rows) -> Option<()> {
         let objects = self.objects;
         let drawables = objects.list(drawables)?;
         let entities = entities.map_or(Some(Vec::new()), |list| objects.list(list))?;
@@ -466,7 +475,7 @@ impl<'a> Model<'a> {
             let looks = objects.list(objects.object(objects.object(drawable, PART_MATERIAL)?, MATERIAL_LOOKS)?)?;
             let look = looks.into_iter().find(|&look| objects.kind(look) == Some(LOOK))?;
             let settings = objects.items(look, LOOK_ITEMS)?;
-            self.part(objects.object(drawable, PART_SHAPE)?, &settings, &rows)?;
+            self.part(objects.object(drawable, PART_SHAPE)?, &settings, &both(&rows, place))?;
         }
         Some(())
     }
@@ -568,6 +577,8 @@ impl<'a> Model<'a> {
                 look.cover = Cover::Holes;
             } else if kind == THROUGH {
                 look.cover = Cover::Through;
+            } else if kind == SHEEN && self.sheens {
+                look.sheen = sheen(objects, setting);
             } else if kind == BLEND {
                 light = objects.word(setting, SETTING + 4) == Some(ADDED);
             } else if kind == NUMBERS && self.is_haze(setting) {
@@ -685,25 +696,24 @@ pub mod tests {
         build.list(PARTS, &[part])
     }
 
-    /// The script of a thing of one colour, for the actor `actor`.
-    pub fn thing(version: u32, actor: &str, colour: u16) -> Vec<u8> {
-        let mut build = Build::new(version);
-        build.add(ACTOR, actor, &[]);
-        square(&mut build, colour);
-        build.finish()
-    }
-
-    /// Adds an actor of Trap Team's whose model has this body and colour.
+    /// Adds an actor of Trap Team's whose model has this body and colour,
+    /// with a place 2 up and 3 nearer, tipped back a quarter, to hang others.
     pub fn add_actor(build: &mut Build, actor: &str, body: &str, colour: u16) {
         let parts = square(build, colour);
         let contents = build.add("tfbBodyEntityInfo", "", &[(CONTENTS_PARTS, parts)]);
         let body = build.add(BODY, body, &[(BODY_CONTENTS, contents)]);
-        let model = build.add(MODEL, "a model", &[(MODEL_BODY, body)]);
+        let hanger = build.add("BoneAttachInfo", "", &[(HANGER_PLACE + 4, 2f32.to_bits()), (HANGER_PLACE + 8, 3f32.to_bits()), (HANGER_TIP, 90f32.to_bits())]);
+        let hangers = build.list("igNodeList", &[hanger]);
+        let model = build.add(MODEL, "a model", &[(MODEL_BODY, body), (MODEL_HANGERS, hangers)]);
         build.add(ACTOR, actor, &[(TRAP_TEAM_MODEL, model)]);
     }
 
+    /// The script of a hat of one colour, for the actor `Hat_<place>`.
     fn hat(version: u32, place: u32, colour: u16) -> Vec<u8> {
-        thing(version, &format!("Hat_{place:03}"), colour)
+        let mut build = Build::new(version);
+        build.add(ACTOR, &format!("Hat_{place:03}"), &[]);
+        square(&mut build, colour);
+        build.finish()
     }
 
     /// The script of all the hats of Spyro's Adventure, with these colours.
@@ -812,6 +822,31 @@ pub mod tests {
         Hats::find(&game, "").unwrap().write(|place| place + 1, &mut out, &|| ()).unwrap();
         assert_eq!(skips(&out), [(FOLDER, NONE_READ)]);
         std::fs::remove_dir_all(game).unwrap();
+    }
+
+    #[test]
+    fn what_hangs_on_a_trinket_is_moved_and_tipped_back() {
+        let mut build = Build::new(8);
+        add_actor(&mut build, "a hand", "b.ma", GREEN);
+        add_actor(&mut build, "Bauble_001", "a.ma", RED);
+        let parts = trap_team_model(&build.finish(), "Bauble_001", true).unwrap();
+        let near = |place: [f32; 3], wanted: [f32; 3]| (0..3).all(|axis| (place[axis] - wanted[axis]).abs() < 1e-5);
+        // The top of the square is now away from the viewer.
+        assert!(near(parts[0].places[0], [0.0, 2.0, 3.0]) && near(parts[0].places[3], [0.0, 2.0, 2.0]), "{:?}", parts[0].places);
+        assert!(near(parts[1].places[3], [0.0, 1.0, 0.0]));
+    }
+
+    #[test]
+    fn only_what_isnt_a_hat_has_colours_that_change_as_it_turns() {
+        let mut build = Build::new(8);
+        // Its one colour is given whichever way it is turned.
+        build.add(SHEEN, "", &[(0x10, 1f32.to_bits()), (0x34, 1f32.to_bits()), (0x44, 1f32.to_bits())]);
+        let script = build.finish();
+        let objects = Objects::scripts(&script).unwrap();
+        let sheen = objects.of_kind(SHEEN).next().unwrap();
+        let look = |sheens| Model { sheens, ..Model::new(&objects) }.look(&[sheen]).unwrap();
+        assert!(look(false).sheen.is_none());
+        assert_eq!(look(true).sheen.unwrap().colours[0], (0.0, [0.0, 1.0, 0.0]));
     }
 
     #[test]
