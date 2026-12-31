@@ -59,8 +59,8 @@ use std::path::Path;
 use std::rc::Rc;
 use std::sync::Mutex;
 
-const IGZ: &str = ".igz";
-const TRACKERS: &str = "CollectibleTrackers";
+pub const IGZ: &str = ".igz";
+pub const TRACKERS: &str = "CollectibleTrackers";
 const TRACKER: &str = "CHatCollectibleTracker";
 /// From where a tracker's hat is.
 const TRACKER_ATTRIBUTES: usize = 0x08;
@@ -107,7 +107,7 @@ const LOCALIZED_TEXT: usize = 0x08;
 const LOCALIZED_OBJECT: usize = 0x0c;
 const LOCALIZED_FIELD: usize = 0x10;
 const FIELDS: &str = "metafield";
-const HAT_NAME: &str = "CHatCollectibleTracker::_hatName";
+pub const HAT_NAME: &str = "CHatCollectibleTracker::_hatName";
 
 const HAT: &str = "CHat";
 const HAT_MODEL: usize = 0x08;
@@ -140,6 +140,8 @@ const ELEMENT: usize = 12;
 /// What an element is for, and how its numbers are kept, by the pairs the
 /// hats have.
 const PLACE: (u8, u8) = (0, 0x23);
+/// SWAP Force's places are three plain floats.
+const PLAIN_PLACE: (u8, u8) = (0, 0x02);
 const NORMAL: (u8, u8) = (1, 0x28);
 const COLOUR: (u8, u8) = (4, 0x04);
 const ON_PICTURE: (u8, u8) = (5, 0x2a);
@@ -171,11 +173,11 @@ const SET_COLOUR: u32 = 0x1f;
 const SET_MATRIX: u32 = 0x20;
 const SET_NUMBERS: u32 = 0x1c;
 /// How much of a gleam a fully polished part has.
-const GLEAM: f32 = 0.35;
+pub const GLEAM: f32 = 0.35;
 /// The slots of a material's pictures.
-const COLOURS: u32 = 0;
-const POLISH: u32 = 2;
-const SHINE: u32 = 5;
+pub const COLOURS: u32 = 0;
+pub const POLISH: u32 = 2;
+pub const SHINE: u32 = 5;
 
 /// A hat as the game's list has it.
 struct Hat {
@@ -241,21 +243,23 @@ impl<'a> Hats<'a> {
 }
 
 impl Hat {
-    /// A hat that adds only to stats the older games don't have says nothing
-    /// of the four they do, so that it isn't taken for one that adds
-    /// nothing.
     fn line(&self, number: u32, layout: &Layout) -> String {
         let adds = |stats: &[(u32, &'static str)]| -> Vec<Bonus> {
             stats.iter().filter_map(|&(stat, name)| Some((name, self.adds.iter().find(|adds| adds.0 == stat)?.1))).collect()
         };
-        let (bonuses, more) = (adds(&layout.stats), adds(&layout.more_stats));
-        let known = (!bonuses.is_empty() || more.is_empty()).then_some(bonuses.as_slice());
-        line(number, &self.name, known, &more)
+        full_line(number, &self.name, &adds(&layout.stats), &adds(&layout.more_stats))
     }
 }
 
+/// A hat's line. One that adds only to stats the older games don't have says
+/// nothing of the four they do, so that it isn't taken for one that adds
+/// nothing.
+pub fn full_line(number: u32, name: &str, bonuses: &[Bonus], more: &[Bonus]) -> String {
+    line(number, name, (!bonuses.is_empty() || more.is_empty()).then_some(bonuses), more)
+}
+
 /// A file of one of the archives, the first that has it.
-fn file(archives: &[&pak::Pak], name: &str) -> Option<Vec<u8>> {
+pub fn file(archives: &[&pak::Pak], name: &str) -> Option<Vec<u8>> {
     archives.iter().find_map(|archive| {
         let file = archive.files.iter().find(|file| file.name.rsplit(['/', '\\']).next().is_some_and(|last| last.eq_ignore_ascii_case(name)))?;
         archive.read(file).ok()
@@ -340,7 +344,8 @@ fn model(archives: &[&pak::Pak], hat: &str) -> Option<Vec<Part>> {
             };
             let (file_name, material) = objects.outside(call, CALL_MATERIAL)?;
             let (look, sways) = look(archives, file_name, material, &mut textures)?;
-            let mut part = part(&objects, call, transform, look)?;
+            let buffer = |kept: usize| objects.object(objects.object(call, kept)?, BUFFER);
+            let mut part = part(&objects, buffer(CALL_CORNERS)?, buffer(CALL_TRIANGLES)?, transform, look)?;
             if sways {
                 part.colours.clear();
             }
@@ -354,25 +359,20 @@ fn model(archives: &[&pak::Pak], hat: &str) -> Option<Vec<Part>> {
 }
 
 /// From up, front and side, as the game has them.
-fn upright([up, front, side]: [f32; 3]) -> [f32; 3] {
+pub fn upright([up, front, side]: [f32; 3]) -> [f32; 3] {
     [side, up, front]
 }
 
 /// Rows of a matrix a place is multiplied by from the left.
-type Matrix = [[f32; 4]; 4];
-const IDENTITY: Matrix = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
+pub type Matrix = [[f32; 4]; 4];
+pub const IDENTITY: Matrix = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
 
 /// Each transform of the model with those of the ones it hangs from.
 fn transforms(objects: &Objects, model: usize) -> Option<Vec<Matrix>> {
     let parents = objects.numbers(model, MODEL_PARENTS)?;
     let mut all: Vec<Matrix> = Vec::new();
     for (index, transform) in objects.members(model, MODEL_TRANSFORMS)?.into_iter().enumerate() {
-        let mut own = IDENTITY;
-        for (row, numbers) in own.iter_mut().enumerate() {
-            for (column, number) in numbers.iter_mut().enumerate() {
-                *number = objects.float(transform, TRANSFORM_MATRIX + row * 16 + column * 4)?;
-            }
-        }
+        let mut own = matrix(objects, transform, TRANSFORM_MATRIX)?;
         // What moves is drawn where it starts. Its own matrix says nothing
         // of that: the Crystal Hat's crystals are put together only here.
         if let Some(moves) = objects.object(transform, TRANSFORM_MOVES) {
@@ -381,13 +381,26 @@ fn transforms(objects: &Objects, model: usize) -> Option<Vec<Matrix>> {
         all.push(match parents.get(index) {
             Some(0) | None => own,
             // One always comes after the one it hangs from.
-            Some(&parent) => {
-                let parent = all.get(parent as usize - 1)?;
-                own.map(|row| [0, 1, 2, 3].map(|column| (0..4).map(|at| row[at] * parent[at][column]).sum()))
-            }
+            Some(&parent) => both(&own, all.get(parent as usize - 1)?),
         });
     }
     Some(all)
+}
+
+/// The four rows of four floats a field starts.
+pub fn matrix(objects: &Objects, object: usize, field: usize) -> Option<Matrix> {
+    let mut rows = IDENTITY;
+    for (row, numbers) in rows.iter_mut().enumerate() {
+        for (column, number) in numbers.iter_mut().enumerate() {
+            *number = objects.float(object, field + row * 16 + column * 4)?;
+        }
+    }
+    Some(rows)
+}
+
+/// `own` done first and then `above`.
+pub fn both(own: &Matrix, above: &Matrix) -> Matrix {
+    own.map(|row| [0, 1, 2, 3].map(|column| (0..4).map(|at| row[at] * above[at][column]).sum()))
 }
 
 fn first_moment(objects: &Objects, moves: usize) -> Option<Matrix> {
@@ -424,8 +437,8 @@ fn moved(place: [f32; 3], one: f32, by: &Matrix) -> [f32; 3] {
     [0, 1, 2].map(|column| (0..3).map(|row| place[row] * by[row][column]).sum::<f32>() + one * by[3][column])
 }
 
-fn part(objects: &Objects, call: usize, transform: Option<&Matrix>, look: Look) -> Option<Part> {
-    let corners = objects.object(objects.object(call, CALL_CORNERS)?, BUFFER)?;
+/// A part from its buffers of corners and of triangles.
+pub fn part(objects: &Objects, corners: usize, triangles: usize, transform: Option<&Matrix>, look: Look) -> Option<Part> {
     let count = objects.word(corners, BUFFER_COUNT)? as usize;
     let format = objects.object(corners, BUFFER_FORMAT)?;
     let stride = objects.word(format, FORMAT_STRIDE)? as usize;
@@ -442,7 +455,11 @@ fn part(objects: &Objects, call: usize, transform: Option<&Matrix>, look: Look) 
     let half = |at: usize| Some(u16::from_be_bytes(bytes.get(at..at + 2)?.try_into().ok()?));
     let word = |at: usize| Some(u32::from_be_bytes(bytes.get(at..at + 4)?.try_into().ok()?));
     let each = |offset: usize| (0..count).map(move |index| index * stride + offset);
-    let places = each(at(PLACE)?).map(|at| {
+    let plain = at(PLAIN_PLACE);
+    let places = each(plain.or_else(|| at(PLACE))?).map(|at| {
+        if plain.is_some() {
+            return Some([f32::from_bits(word(at)?), f32::from_bits(word(at + 4)?), f32::from_bits(word(at + 8)?)]);
+        }
         let [x, y, z, whole] = [half(at)?, half(at + 2)?, half(at + 4)?, half(at + 6)?].map(|number| f32::from(number as i16));
         (whole != 0.0).then(|| [x / whole, y / whole, z / whole])
     });
@@ -462,7 +479,6 @@ fn part(objects: &Objects, call: usize, transform: Option<&Matrix>, look: Look) 
         Some(offset) => each(offset).map(|at| Some(word(at)?.to_le_bytes().map(|byte| f32::from(byte) / 255.0))).collect::<Option<Vec<_>>>()?,
         None => Vec::new(),
     };
-    let triangles = objects.object(objects.object(call, CALL_TRIANGLES)?, BUFFER)?;
     let numbers = objects.numbered_block(triangles, BUFFER_BYTES)?.get(..objects.word(triangles, BUFFER_COUNT)? as usize * 2)?;
     let triangles: Vec<[u16; 3]> = numbers.chunks_exact(6).map(|three| [0, 2, 4].map(|at| u16::from_be_bytes([three[at], three[at + 1]]))).collect();
     if triangles.iter().flatten().any(|&corner| usize::from(corner) >= count) {
@@ -503,12 +519,12 @@ fn look(archives: &[&pak::Pak], file_name: &str, name: &str, textures: &mut Hash
     } else {
         Cover::Solid
     };
-    let look = Look { picture: picture(COLOURS), tint: set.tint.unwrap_or([1.0; 4]), cover, glow: 0.0, gleam: GLEAM, polish: picture(POLISH), shine: picture(SHINE), sheen: set.things.iter().find_map(|&thing| sheen(&objects, thing)), surroundings: None };
+    let look = Look { picture: picture(COLOURS), tint: set.tint.unwrap_or([1.0; 4]), cover, glow: 0.0, gleam: GLEAM, polish: picture(POLISH), shine: picture(SHINE), sheen: set.things.iter().find(|&&thing| objects.kind(thing) == Some(SHEEN)).and_then(|&thing| sheen(&objects, thing)), surroundings: None };
     let sways = set.things.iter().any(|&thing| objects.kind(thing) == Some(SWAYING));
     Some((look, sways))
 }
 
-fn texture(archives: &[&pak::Pak], name: &str) -> Option<Texture> {
+pub fn texture(archives: &[&pak::Pak], name: &str) -> Option<Texture> {
     let picture = igz::read(&file(archives, &format!("{name}{IGZ}"))?)?;
     Some(Texture { rgba: super::rows(&picture).ok()?, width: picture.width, height: picture.height })
 }
@@ -516,10 +532,7 @@ fn texture(archives: &[&pak::Pak], name: &str) -> Option<Texture> {
 /// The colours of a material that change with how it is seen: five, and for
 /// each step from one to the next what the turn is multiplied by and what is
 /// added, so that the step ends where that makes 1.
-fn sheen(objects: &Objects, thing: usize) -> Option<Sheen> {
-    if objects.kind(thing) != Some(SHEEN) {
-        return None;
-    }
+pub fn sheen(objects: &Objects, thing: usize) -> Option<Sheen> {
     let mut colours = Vec::new();
     for index in 0..5 {
         let place = match index {

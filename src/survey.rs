@@ -700,15 +700,11 @@ fn holds(name: &str, word: &str) -> bool {
     name.to_ascii_lowercase().contains(&word.to_ascii_lowercase())
 }
 
-fn fnv1a(text: &str) -> u32 {
-    text.bytes().fold(0x811c_9dc5, |hash, byte| (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193))
-}
-
 fn format_name(format: u32) -> String {
     FORMATS
         .iter()
         .flat_map(|name| FORMAT_ENDINGS.iter().map(move |ending| format!("{name}{ending}")))
-        .find(|name| fnv1a(name) == format)
+        .find(|name| igz::fnv1a(name) == format)
         .unwrap_or_else(|| format!("format 0x{format:08x}"))
 }
 
@@ -753,11 +749,11 @@ mod tests {
 
     #[test]
     fn a_format_is_named_by_its_hash() {
-        assert_eq!(fnv1a("dxt5_tile_cafe"), crate::DXT5_TILED);
+        assert_eq!(igz::fnv1a("dxt5_tile_cafe"), crate::DXT5_TILED);
         assert_eq!(format_name(crate::DXT5_TILED), "dxt5_tile_cafe");
         assert_eq!(format_name(crate::DXT5_PS3[0]), "dxt5_tile_big_ps3");
         assert_eq!(format_name(crate::DXT5_PS3[1]), "dxt5_big_ps3");
-        assert_eq!(format_name(fnv1a("dxt1_tile_cafe")), "dxt1_tile_cafe");
+        assert_eq!(format_name(igz::fnv1a("dxt1_tile_cafe")), "dxt1_tile_cafe");
         assert_eq!(format_name(crate::CMPR), "dxt1_tile_big_wii");
         assert_eq!(format_name(0x1234_5678), "format 0x12345678");
     }

@@ -51,9 +51,10 @@
 //! From Spyro's Adventure on the Wii, Giants and Trap Team it also writes
 //! each character's upgrades, `upgrades.json`, and their icons, in the
 //! folder `upgrades` (see `upgrades`).
-//! From the same three, SuperChargers and Imaginators it writes what each
-//! hat does, `hats.json`, and draws a picture of each from its model,
-//! `hats/<number>.png` (see `hats`, `hat_pictures` and `imaginators_hats`).
+//! From the same three, SWAP Force, SuperChargers and Imaginators it writes
+//! what each hat does, `hats.json`, and draws a picture of each from its
+//! model, `hats/<number>.png` (see `hats`, `hat_pictures`,
+//! `swap_force_hats` and `imaginators_hats`).
 //! Nothing is downloaded: every picture comes from the user's own files.
 //!
 //! A third way is for working out a game that isn't known yet:
@@ -81,6 +82,7 @@ mod render;
 mod strips;
 mod strm;
 mod survey;
+mod swap_force_hats;
 mod toys;
 mod upgrades;
 mod wua;
@@ -96,6 +98,8 @@ use std::process::ExitCode;
 const ROOTS: [&str; 2] = ["content/", "PS3_GAME/USRDIR/"];
 /// The archive in SWAP Force that holds every figure's portrait.
 const PORTRAITS: &str = "archives/characterillustrations.pak";
+/// And the one with its list of hats.
+const SWAP_FORCE_HATS: &str = "archives/permanent.pak";
 /// Trap Team's pictures, each in the archive of the screen that shows them:
 /// the Collection screen's figures, its traps, and the Villain Vault.
 const TRAP_TEAM: [&str; 3] = [
@@ -452,7 +456,7 @@ fn pictures(game: &Path, out: &mut Output, language: Option<&str>) -> Result<(),
 
 fn read_game(game: &Path, out: &mut Output, language: Option<&str>) -> Result<(), String> {
     if let Some(bytes) = data_file(game, PORTRAITS)? {
-        return swap_force(game, &bytes, out);
+        return swap_force(game, &bytes, out, language);
     }
     if let Some(bytes) = data_file(game, COLLECTION)? {
         if title(game).is_ok_and(|id| is_imaginators(&id)) {
@@ -898,12 +902,17 @@ fn squared(rgba: &[u8], width: usize, height: usize) -> Vec<u8> {
     out
 }
 
-fn swap_force(game: &Path, bytes: &[u8], out: &mut Output) -> Result<(), String> {
+fn swap_force(game: &Path, bytes: &[u8], out: &mut Output, language: Option<&str>) -> Result<(), String> {
     let archive = pak::open(bytes)?;
     out.make_folder()?;
     let portraits = textures(&archive);
-    // The element symbols and the movement badges come last, a step each.
-    let steps = portraits.len() + 2;
+    let permanent = data_file(game, SWAP_FORCE_HATS).ok().flatten().unwrap_or_default();
+    let permanent = pak::open(&permanent).ok();
+    let hats = permanent.as_ref().and_then(|permanent| swap_force_hats::Hats::find(game, permanent, language));
+    // The element symbols and the movement badges come next, a step each,
+    // and then the hats.
+    let done = portraits.len() + 2;
+    let steps = done + hats.as_ref().map_or(0, swap_force_hats::Hats::count);
     for (done, file) in portraits.iter().enumerate() {
         println!("progress {done} {steps}");
         let picture = match archive.read(file) {
@@ -925,7 +934,10 @@ fn swap_force(game: &Path, bytes: &[u8], out: &mut Output) -> Result<(), String>
     symbols(game, out)?;
     println!("progress {} {steps}", portraits.len() + 1);
     movements(game, out)?;
-    println!("progress {steps} {steps}");
+    println!("progress {done} {steps}");
+    if let Some(hats) = hats {
+        hats.write(out, &counted(done, steps))?;
+    }
     Ok(())
 }
 

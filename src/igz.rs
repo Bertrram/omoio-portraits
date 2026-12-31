@@ -59,6 +59,9 @@
 //! with their numbered tables and pointers as above, and Trap Team's version
 //! 8 with version 9's tables, but each object's start a further four on.
 //! The fields used are at the same places in all of them (see `upgrades`).
+//! SWAP Force's models and materials are version 7 with version 8's starts.
+//! Its strings aren't padded, TDEP names the other files one needs, and an
+//! outside thing is a pair of hashes in EXID, its own name's and its file's.
 
 const MAGIC: u32 = 0x4947_5a01;
 const SPYROS_ADVENTURE_WII: u32 = 5;
@@ -83,6 +86,8 @@ const TYPES: u32 = u32::from_le_bytes(*b"TMET");
 const OUTSIDE_NAMES: u32 = u32::from_le_bytes(*b"EXNM");
 const OBJECT_STARTS: u32 = u32::from_le_bytes(*b"RVTB");
 const BLOCKS: u32 = u32::from_le_bytes(*b"TMHN");
+/// The other files version 7 needs: each one's name and then its path.
+const NEEDED: u32 = u32::from_le_bytes(*b"TDEP");
 /// A block's size is below the bits that say how it is lined up.
 const BLOCK_SIZE: u32 = 0x07ff_ffff;
 /// The bits of a field that are the number of a block or an outside thing.
@@ -110,6 +115,8 @@ const OUTSIDE: u32 = u32::from_le_bytes(*b"EXID");
 /// in it, one after the other as 16-bit numbers, for each version.
 const SWAP_FORCE_OBJECT: (usize, usize) = (2, 0x40);
 const TRAP_TEAM_OBJECT: (usize, usize) = (1, 0xc0);
+/// And in how many sizes version 7 has it, from the object's section too.
+const SWAP_FORCE_LEVELS: usize = 0x46;
 
 pub struct Picture {
     /// The file it was made from, such as `Spyro2012_WiiPortrait`, or
@@ -212,7 +219,7 @@ pub fn read(bytes: &[u8]) -> Option<Picture> {
         height: be16(bytes, object.offset + size_in_object + 2)?,
         pixels: kept_pixels(bytes, pixels.offset + pixels.align..pixels.offset + pixels.size),
         alpha: None,
-        smaller: false,
+        smaller: size_in_object == SWAP_FORCE_OBJECT.1 && be16(bytes, object.offset + SWAP_FORCE_LEVELS)? > 1,
     })
 }
 
@@ -232,6 +239,8 @@ pub struct Objects<'a> {
     /// Which of those a handle can give, in order: a language file has
     /// others among them, the fields its texts are for.
     handles: Vec<usize>,
+    /// The names of the other files it needs, in version 7.
+    needed: Vec<String>,
     /// The first outside thing, a picture's pixel format.
     format: Option<u32>,
     /// The outside things and the blocks of memory a scene's pictures give
@@ -260,11 +269,11 @@ impl<'a> Objects<'a> {
     }
 
     /// One of the scripts of Spyro's Adventure on the Wii, Giants or Trap
-    /// Team.
+    /// Team, or a model or a material of SWAP Force.
     pub fn scripts(bytes: &'a [u8]) -> Option<Self> {
         match version(bytes)? {
             SPYROS_ADVENTURE_WII | GIANTS => Self::numbered_tables(bytes),
-            TRAP_TEAM => Self::named_tables(bytes, 4),
+            SWAP_FORCE | TRAP_TEAM => Self::named_tables(bytes, 4),
             _ => None,
         }
     }
@@ -286,6 +295,7 @@ impl<'a> Objects<'a> {
             strings: Vec::new(),
             outside: Vec::new(),
             handles: Vec::new(),
+            needed: Vec::new(),
             format: None,
             things: &[],
             memory: &[],
@@ -315,7 +325,7 @@ impl<'a> Objects<'a> {
         Some(objects)
     }
 
-    /// A file of version 8 or 9, whose tables have names. Each object starts
+    /// A file of version 7, 8 or 9, whose tables have names. Each object starts
     /// its number of fours, and `more` bytes, on from the one before.
     fn named_tables(bytes: &'a [u8], more: u32) -> Option<Self> {
         let mut sections = Vec::new();
@@ -333,11 +343,14 @@ impl<'a> Objects<'a> {
             strings: Vec::new(),
             outside: Vec::new(),
             handles: Vec::new(),
+            needed: Vec::new(),
             format: None,
             things: &[],
             memory: &[],
             starts: Vec::new(),
         };
+        // Version 7 doesn't pad its strings.
+        let step = if version(bytes)? == SWAP_FORCE { 1 } else { 2 };
         let mut at = fixups;
         let mut starts = Vec::new();
         for _ in 0..be32(bytes, FIXUP_COUNT)? {
@@ -345,8 +358,9 @@ impl<'a> Objects<'a> {
             let (length, start) = (be32(bytes, at + 8)? as usize, be32(bytes, at + 12)? as usize);
             let body = bytes.get(at + start..at + length)?;
             match tag {
-                TYPES => objects.kinds = padded_strings(body, count)?,
-                STRINGS => objects.strings = padded_strings(body, count)?,
+                TYPES => objects.kinds = padded_strings(body, count, step)?,
+                STRINGS => objects.strings = padded_strings(body, count, step)?,
+                NEEDED if step == 1 => objects.needed = padded_strings(body, count * 2, step)?.into_iter().step_by(2).collect(),
                 OUTSIDE_NAMES => {
                     objects.outside = (0..count)
                         .map(|index| Some(((be32(body, index * 8)? & !HANDLE) as usize, be32(body, index * 8 + 4)? as usize)))
@@ -532,6 +546,22 @@ impl<'a> Objects<'a> {
         objects.into_iter().enumerate().map(|(index, object)| Some((self.text(first + index * 8, 0)?, object))).collect()
     }
 
+    /// The outside thing of this number: the name of the file it is in, one
+    /// of those this one needs, and the hash of its own name there.
+    pub fn outside_thing(&self, number: u32) -> Option<(&str, u32)> {
+        let at = number as usize * 8;
+        let file = be32(self.things, at + 4)?;
+        Some((self.needed.iter().find(|name| fnv1a(&name.to_ascii_lowercase()) == file)?, be32(self.things, at)?))
+    }
+
+    /// The object others ask the file for by the name with this hash (see
+    /// `named`).
+    pub fn hashed(&self, hash: u32) -> Option<usize> {
+        let names = self.object(self.of_kind("igNameList").next()?, 0x14)?;
+        let objects = self.list(*self.starts.first()?)?;
+        objects.into_iter().enumerate().find(|(index, _)| self.word(names, index * 8 + 4) == Some(hash)).map(|(_, object)| object)
+    }
+
     /// The object's own name, which its scripts know it by.
     pub fn name(&self, object: usize) -> Option<&str> {
         self.text(object, PICTURE_NAME)
@@ -573,16 +603,22 @@ impl<'a> Objects<'a> {
     }
 }
 
-/// `count` strings, each ended by a zero and padded to an even length.
-fn padded_strings(body: &[u8], count: usize) -> Option<Vec<String>> {
+/// `count` strings, each ended by a zero and padded to a multiple of `step`.
+fn padded_strings(body: &[u8], count: usize, step: usize) -> Option<Vec<String>> {
     let mut at = 0;
     (0..count)
         .map(|_| {
             let text = text(body, at)?.to_string();
-            at = (at + text.len() + 1).next_multiple_of(2);
+            at = (at + text.len() + 1).next_multiple_of(step);
             Some(text)
         })
         .collect()
+}
+
+/// The hash the games know a name by: FNV-1a, over the name in small
+/// letters.
+pub fn fnv1a(text: &str) -> u32 {
+    text.bytes().fold(0x811c_9dc5, |hash, byte| (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193))
 }
 
 /// A path's file name without its folders and extension.

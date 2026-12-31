@@ -127,9 +127,9 @@ real copy. The other games' upgrades aren't read yet.
 
 ### Hats
 
-From the same three games, and from SuperChargers and Imaginators, `pictures`
-writes what each hat does for the Skylander wearing it, `hats.json`. The names
-are in the language asked for, or in English.
+From the same three games, and from SWAP Force, SuperChargers and Imaginators,
+`pictures` writes what each hat does for the Skylander wearing it, `hats.json`.
+The names are in the language asked for, or in English.
 
 ```json
 {"version":1,"language":"en","hats":[
@@ -144,13 +144,13 @@ are in the language asked for, or in English.
 - `stat` is `critical`, `armor`, `speed` or `elemental`, always in that order
   and whatever the language, and `amount` what the hat adds to it. A hat that
   adds nothing has no bonuses.
-- `more`, of the same shape, is only in SuperChargers' and Imaginators' files,
-  for the hats that add to a stat the older games' hats don't: `health`, or
+- `more`, of the same shape, is only in SWAP Force's, SuperChargers' and
+  Imaginators' files, for the hats that add to a stat the other games' don't: `health`, or
   `critical_damage`, how much harder a critical hit is. `bonuses` is left out
-  for a hat that adds only to those, so what an older game says it adds isn't
+  for a hat that adds only to those, so what another game says it adds isn't
   taken away.
 
-In the first three the numbers are the ones the game adds up, from its start-up
+In Spyro's Adventure, Giants and Trap Team the numbers are the ones the game adds up, from its start-up
 script. For a few hats its shop says something else. The hats are read from
 two files, `permanent/global.bld` and `character/init_setup.bld`, which on
 the Wii is `misc/Init_Setup.bld`. A copy without them, or whose hats don't
@@ -176,8 +176,16 @@ A hat whose model doesn't read is named with the damaged pictures, as
 `skipped hats <why>`, says so. The hats' pictures aren't counted in
 `done <written>`, as the upgrades' icons aren't. A copy without the models
 gives `hats.json` and no pictures of the hats. Trap Team on the Wii U may keep
-its models another way, which hasn't been seen, and SWAP Force's hats aren't
-read yet.
+its models another way, which hasn't been seen.
+
+SWAP Force has 147 hats: Giants' and Spyro's Adventure's, and its own. The
+list of them is text, `data/collectibletrackers.igx` in
+`archives/permanent.pak`, with a file beside it for each language, and it
+names the hat's number and the archive with its model,
+`archives/<file>_hatdata.pak`. All 147 are drawn. It was worked out from the
+Wii U version, 31 December 2026. The PS3 version keeps its archives the same
+way, but its hats haven't been tried with a real copy: if its models or
+pictures are laid out otherwise, they are named as skipped.
 
 SuperChargers and Imaginators have the same 266 hats figures can wear, those
 of the older games among them, by the same numbers, and each adds the same in

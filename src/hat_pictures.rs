@@ -57,9 +57,9 @@ const SHOP_WIDE: usize = 256;
 const SHOP_HAZE: u8 = 16;
 /// More than any hat has: the most in the games are some twenty parts and
 /// six thousand triangles.
-const MOST_PARTS: usize = 200;
+pub const MOST_PARTS: usize = 200;
 const MOST_TRIANGLES: usize = 100_000;
-const DEEPEST: usize = 16;
+pub const DEEPEST: usize = 16;
 
 const BODY: &str = "tfbPhysicsBody";
 const BODY_NODE: usize = 0x20;
