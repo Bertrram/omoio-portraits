@@ -211,15 +211,21 @@ impl Hats {
 /// tells `done` as each is finished. One it can't make is passed over. Only
 /// a folder that can't be written to is an error.
 pub fn write_each<T: Sync>(hats: &[(u32, T)], draw: impl Fn(&T) -> Result<Shown, String> + Sync, out: &mut Output, done: &(dyn Fn() + Sync)) -> Result<(), String> {
-    let folder = out.folder().join(FOLDER);
-    std::fs::create_dir_all(&folder).map_err(|_| "Couldn't make the folder for the hats' pictures.".to_string())?;
-    // Each thread takes the next hat no other has: only reading the copy
+    write_into(FOLDER, NONE_READ, hats, draw, out, done)
+}
+
+/// The same into another folder, `kind`, for what isn't a hat, `none_read`
+/// saying that not one could be drawn.
+pub fn write_into<T: Sync>(kind: &str, none_read: &str, things: &[(u32, T)], draw: impl Fn(&T) -> Result<Shown, String> + Sync, out: &mut Output, done: &(dyn Fn() + Sync)) -> Result<(), String> {
+    let folder = out.folder().join(kind);
+    std::fs::create_dir_all(&folder).map_err(|_| format!("Couldn't make the folder for the {kind}' pictures."))?;
+    // Each thread takes the next one no other has: only reading the copy
     // has to wait its turn, as there is one of it.
     let next = AtomicUsize::new(0);
     let draw_some = || -> Result<Vec<(u32, String)>, String> {
         let mut skipped = Vec::new();
-        while let Some((number, hat)) = hats.get(next.fetch_add(1, Ordering::Relaxed)) {
-            match draw(hat) {
+        while let Some((number, thing)) = things.get(next.fetch_add(1, Ordering::Relaxed)) {
+            match draw(thing) {
                 Ok((rgba, width, height)) => super::write(&folder.join(format!("{number}.png")), width, height, &rgba)?,
                 Err(why) => skipped.push((*number, why)),
             }
@@ -236,15 +242,15 @@ pub fn write_each<T: Sync>(hats: &[(u32, T)], draw: impl Fn(&T) -> Result<Shown,
     for some in ended {
         skipped.extend(some.map_err(|_| NOT_READ.to_string())??);
     }
-    if skipped.len() > 1 && skipped.len() == hats.len() {
+    if skipped.len() > 1 && skipped.len() == things.len() {
         // Not damage but a game that keeps its models another way, as
         // Trap Team may on the Wii U: one line says it.
-        out.skip(FOLDER, NONE_READ);
+        out.skip(kind, none_read);
         return Ok(());
     }
     skipped.sort();
     for (number, why) in skipped {
-        out.skip(&format!("{FOLDER}/{number}"), &why);
+        out.skip(&format!("{kind}/{number}"), &why);
     }
     Ok(())
 }

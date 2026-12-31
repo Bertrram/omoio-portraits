@@ -68,6 +68,7 @@ mod copy;
 mod dimensions;
 mod dxt5;
 mod edge;
+mod finds;
 mod gx;
 mod gx2;
 mod hat_pictures;
