@@ -259,7 +259,8 @@ are in `archives/permanent.pak` and the files beside it for each language, and
 their pictures in `archives/CollectibleIcons.pak` and
 `archives/CollectibleTrackerIcons.pak`. A copy without some of them gives the
 rest. A picture that doesn't read is named as skipped, as the hats' are, and
-they aren't counted in `done <written>` either.
+they aren't counted in `done <written>` either. A treasure of Trap Team whose
+file is damaged has no name to be listed by, and is named as skipped too.
 
 It was worked out from Giants and Trap Team on the PS3 and SWAP Force and
 SuperChargers on the Wii U. Trap Team on the Wii U and the other two on the PS3

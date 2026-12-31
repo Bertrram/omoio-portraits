@@ -45,6 +45,8 @@ pub const TREASURES: &str = "treasures";
 const NOT_READ: &str = "Its model doesn't read.";
 const NO_PICTURE: &str = "The game has no picture of it.";
 const NONE_READ: &str = "None of their pictures read.";
+const NO_NAME: &str = "Its file doesn't read.";
+const NO_NAMES: &str = "None of their files read.";
 
 const TRINKET_NAMES: &str = "BaublesUI_Names";
 const TRINKET_FILES: &str = "outfit/bauble_";
@@ -75,6 +77,8 @@ const PICTURE: &str = "igImage2";
 const SHIP_LEVELS: [u32; 16] = [203, 215, 207, 210, 202, 211, 205, 200, 213, 208, 209, 206, 214, 204, 212, 201];
 /// How many of a kind of part there are besides the one the ship starts with.
 const OF_A_KIND: u32 = 4;
+/// How many places the ship's sets have, the four it starts with among them.
+const SHIP_PLACES: usize = 20;
 
 /// A trinket or treasure as the files have it. All but the number and the
 /// name may be left out.
@@ -132,6 +136,9 @@ enum Kept {
 pub struct Finds {
     copy: Copy,
     kinds: Vec<Kind>,
+    /// The treasures whose file is there but gives no name, so that one
+    /// missing from the list is told of.
+    unread: Vec<u32>,
 }
 
 impl Finds {
@@ -164,18 +171,20 @@ impl Finds {
         }
         let treasures = numbered(&files, TREASURE_FILES);
         let mut written_in = None;
-        let mut finds = Vec::new();
+        let (mut finds, mut unread) = (Vec::new(), Vec::new());
         for (&level, &file) in &treasures {
-            let Some((language, name)) = copy.whole(file).ok().and_then(|archive| treasure_name(&archive, level, language)) else {
+            let named = copy.whole(file).ok().and_then(|archive| treasure_name(&archive, level, language));
+            let Some((language, find)) = named.and_then(|(language, name)| Some((language, Find::named(level, &name)?))) else {
+                unread.push(level);
                 continue;
             };
             written_in.get_or_insert(language);
-            finds.extend(Find::named(level, &name).map(|find| Find { level: levels.get(&level).cloned(), ..find }));
+            finds.push(Find { level: levels.get(&level).cloned(), ..find });
         }
         if let Some(language) = written_in {
             kinds.push(Kind::drawn(TREASURES, language, finds, treasures, |script, level| trap_team_model(script, &treasure_actor(level), false)));
         }
-        Some(Finds { copy, kinds })
+        Some(Finds { copy, kinds, unread })
     }
 
     /// The same for the parts of Giants' ship. The game has no trinkets.
@@ -191,7 +200,7 @@ impl Finds {
             .filter_map(|(part, level)| Some(Find { level: levels.get(&level).cloned(), ..Find::named(part, names.get(place(part))?)? }))
             .collect();
         let pictures = finds.iter().map(|find| (find.id, Kept::Ready(pictures.remove(&place(find.id)).unwrap_or_else(|| Err(NO_PICTURE.to_string()))))).collect();
-        Some(Finds { copy, kinds: vec![Kind { called: TREASURES, language, finds, pictures }] })
+        Some(Finds { copy, kinds: vec![Kind { called: TREASURES, language, finds, pictures }], unread: Vec::new() })
     }
 
     /// How many pictures there are, for the progress.
@@ -203,6 +212,11 @@ impl Finds {
     /// finished. One that doesn't read is passed over. Only a folder that
     /// can't be written to is an error.
     pub fn write(self, out: &mut Output, done: &(dyn Fn() + Sync)) -> Result<(), String> {
+        if self.unread.len() > 1 && !self.kinds.iter().any(|kind| kind.called == TREASURES) {
+            out.skip(TREASURES, NO_NAMES);
+        } else {
+            self.unread.iter().for_each(|level| out.skip(&format!("{TREASURES}/{level}"), NO_NAME));
+        }
         let copy = Mutex::new(self.copy);
         for Kind { called, language, finds, pictures } in self.kinds.into_iter().filter(|kind| !kind.finds.is_empty()) {
             let pictures: Vec<_> = pictures.into_iter().map(|(id, kept)| (id, (id, kept))).collect();
@@ -277,6 +291,8 @@ fn first_colour(script: &[u8]) -> Option<[f32; 4]> {
 }
 
 /// The pictures of the ship's parts, by their places among the names.
+/// They are all kept until they are written, so a damaged list that says it has
+/// thousands isn't read past the last place.
 fn ship_pictures(script: &Objects) -> HashMap<usize, Result<Shown, String>> {
     let sprites = script.of_kind(SET).find(|&set| script.name(set) == Some(SHIP_PICTURES)).and_then(|set| script.list(script.object(set, SET_LIST)?));
     let picture = |sprite: usize| {
@@ -284,7 +300,7 @@ fn ship_pictures(script: &Objects) -> HashMap<usize, Result<Shown, String>> {
         let image = script.of_kind(PICTURE).find(|&image| script.name(image).is_some_and(|name| name.eq_ignore_ascii_case(source)))?;
         Some(super::shown(&script.image(image)?))
     };
-    sprites.unwrap_or_default().into_iter().enumerate().filter_map(|(place, sprite)| Some((place, picture(sprite)?))).collect()
+    sprites.unwrap_or_default().into_iter().take(SHIP_PLACES).enumerate().filter_map(|(place, sprite)| Some((place, picture(sprite)?))).collect()
 }
 
 fn treasure_actor(level: u32) -> String {
@@ -424,7 +440,7 @@ mod tests {
             put(&game.join(root), &trap_team_files());
             let finds = Finds::trap_team(&game, Some("da"));
             assert_eq!(finds.as_ref().map(Finds::count), Some(4 + 2));
-            assert_eq!(write(finds, &game), ["trinkets/3", "trinkets/4"]);
+            assert_eq!(write(finds, &game), ["treasures/302", "trinkets/3", "trinkets/4"]);
             // The last has no file, and is in the list all the same.
             assert_eq!(
                 list(&game, TRINKETS).unwrap(),
@@ -457,7 +473,7 @@ mod tests {
         let files: Vec<_> = trap_team_files().into_iter().filter(|(path, _)| !path.starts_with("permanent")).collect();
         put(&game.join("content"), &files);
         // No names of trinkets or levels, but the treasures have their own.
-        assert_eq!(write(Finds::trap_team(&game, None), &game), [""; 0]);
+        assert_eq!(write(Finds::trap_team(&game, None), &game), ["treasures/302"]);
         assert_eq!(list(&game, TRINKETS), None);
         assert!(!list(&game, TREASURES).unwrap().contains("level"));
         std::fs::remove_dir_all(&game).unwrap();
@@ -465,6 +481,10 @@ mod tests {
         assert_eq!(write(Finds::trap_team(&game, None), &game), [""; 0]);
         assert!(list(&game, TREASURES).is_none() && !game.join(TREASURES).exists());
         assert!(Finds::giants(&game, None).is_none());
+        // One line when not one of the treasures' files reads.
+        put(&game.join("content"), &[("item/levelcollectablestream_lt_300.bld", Vec::new()), ("item/levelcollectablestream_lt_301.bld", vec![0; 64])]);
+        assert_eq!(write(Finds::trap_team(&game, None), &game), [TREASURES]);
+        assert!(list(&game, TREASURES).is_none());
         std::fs::remove_dir_all(game).unwrap();
     }
 
@@ -488,6 +508,17 @@ mod tests {
         for length in 0..archive.len() {
             treasure_name(&archive[..length], 300, None);
         }
+    }
+
+    #[test]
+    fn a_damaged_list_of_the_ships_pictures_ends_at_its_last_place() {
+        let mut build = Build::new(6);
+        build.picture("a/part.png", crate::DXT5_PS3[0], 4, &[0; 16]);
+        let source = build.add(SPRITE_SOURCE, "a/part.png", &[]);
+        let sprite = build.add(SPRITE, "a sprite", &[(0xd0, source)]);
+        let list = build.list("ScriptSetList", &[sprite; 50]);
+        build.add(SET, SHIP_PICTURES, &[(SET_LIST, list)]);
+        assert_eq!(ship_pictures(&Objects::scripts(&build.finish()).unwrap()).len(), SHIP_PLACES);
     }
 
     #[test]
