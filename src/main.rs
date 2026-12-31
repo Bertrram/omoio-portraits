@@ -51,9 +51,9 @@
 //! From Spyro's Adventure on the Wii, Giants and Trap Team it also writes
 //! each character's upgrades, `upgrades.json`, and their icons, in the
 //! folder `upgrades` (see `upgrades`).
-//! From the same three it writes what each hat does, `hats.json`, and draws
-//! a picture of each from its model, `hats/<number>.png` (see `hats` and
-//! `hat_pictures`).
+//! From the same three, SuperChargers and Imaginators it writes what each
+//! hat does, `hats.json`, and draws a picture of each from its model,
+//! `hats/<number>.png` (see `hats`, `hat_pictures` and `imaginators_hats`).
 //! Nothing is downloaded: every picture comes from the user's own files.
 //!
 //! A third way is for working out a game that isn't known yet:
@@ -458,7 +458,7 @@ fn read_game(game: &Path, out: &mut Output, language: Option<&str>) -> Result<()
         if title(game).is_ok_and(|id| is_imaginators(&id)) {
             return imaginators(game, &bytes, out, language);
         }
-        return superchargers(game, &bytes, out);
+        return superchargers(game, &bytes, out, language);
     }
     // Trap Team on the PS3 has a Collection screen archive named like
     // Giants', so it is told by its Villain Vault first.
@@ -483,13 +483,16 @@ fn read_game(game: &Path, out: &mut Output, language: Option<&str>) -> Result<()
     }
 }
 
-fn superchargers(game: &Path, collection: &[u8], out: &mut Output) -> Result<(), String> {
+fn superchargers(game: &Path, collection: &[u8], out: &mut Output, language: Option<&str>) -> Result<(), String> {
     let collection = pak::open(collection)?;
     let toy_data = data_file(game, TOY_DATA)?.ok_or(NOT_KNOWN_GAME)?;
     let toy_data = pak::open(&toy_data)?;
-    // The symbols, the badge and the terrains come last, a step each.
-    let steps = toy_pictures(&collection, &toy_data, &toys::SUPERCHARGERS, out, 3)?;
-    let done = steps - 3;
+    let hats = imaginators_hats::Hats::find(game, &toy_data, &imaginators_hats::SUPERCHARGERS, language);
+    let count = hats.as_ref().map_or(0, imaginators_hats::Hats::count);
+    // The symbols, the badge and the terrains come after the toys, a step
+    // each, and then the hats.
+    let steps = toy_pictures(&collection, &toy_data, &toys::SUPERCHARGERS, out, 3 + count)?;
+    let done = steps - 3 - count;
     let symbols = SUPERCHARGERS_ELEMENTS.map(|element| (format!("element-{element}"), format!("!SkyStonesElementicons_{element}_C`tga")));
     for (symbol, name) in &symbols {
         write_symbol(&toy_data, name, out, symbol, make_white)?;
@@ -511,7 +514,10 @@ fn superchargers(game: &Path, collection: &[u8], out: &mut Output) -> Result<(),
             write_symbol(&race_menu, name, out, terrain, make_white)?;
         }
     }
-    println!("progress {steps} {steps}");
+    println!("progress {} {steps}", done + 3);
+    if let Some(hats) = hats {
+        hats.write(out, &counted(done + 3, steps))?;
+    }
     Ok(())
 }
 
@@ -519,7 +525,7 @@ fn imaginators(game: &Path, collection: &[u8], out: &mut Output, language: Optio
     let collection = pak::open(collection)?;
     let toy_data = data_file(game, IMAGINATORS_SYMBOLS)?.ok_or(NOT_KNOWN_GAME)?;
     let toy_data = pak::open(&toy_data)?;
-    let hats = imaginators_hats::Hats::find(game, &toy_data, language);
+    let hats = imaginators_hats::Hats::find(game, &toy_data, &imaginators_hats::IMAGINATORS, language);
     let count = hats.as_ref().map_or(0, imaginators_hats::Hats::count);
     // The element symbols, the badges and the classes come after the toys, a
     // step each, and then the hats.

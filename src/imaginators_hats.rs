@@ -1,5 +1,5 @@
-//! The hats of Imaginators: what each does and a picture of it, which is
-//! drawn from the hat's own model as the older games' are.
+//! The hats of SuperChargers and Imaginators: what each does and a picture
+//! of it, which is drawn from the hat's own model as the older games' are.
 //!
 //! Every hat a figure can wear is a `CHatCollectibleTracker` in
 //! `LooseData/CollectibleTrackers.igz` of `archives/permanent.pak`, with the
@@ -14,7 +14,11 @@
 //!
 //! The numbers are the older games': 220 of the 246 this game shares with
 //! Trap Team have the same name in both to the letter, and the others are
-//! the same hats in other words.
+//! the same hats in other words. SuperChargers has the same 266 hats by the
+//! same numbers.
+//!
+//! The two games keep all of this alike, but for where the last three of a
+//! tracker's fields are and the numbers of the stats (see `Layout`).
 //!
 //! A hat's file is an archive of its own, `archives/<file>.pak`. Its `CHat`
 //! names the model, an `igModelData`: draw calls, each with a material, the
@@ -34,13 +38,19 @@
 //! so they aren't drawn as colours. One with a sheen has five colours it
 //! goes through as it turns away.
 //!
-//! All of this was worked out from the game's files, 30 December 2026.
+//! SuperChargers has a flat picture of each hat too, 96 pixels square, in
+//! `archives/CollectibleTrackerIcons.pak`: a tracker names a material there,
+//! and that the picture. All 265 hats drawn from their models are the ones
+//! in those pictures (checked by eye).
+//!
+//! All of this was worked out from the games' files, 30 and 31 December
+//! 2026.
 
 use crate::copy::Copy;
-use crate::hat_pictures::{write_each, NOTHING_SHOWN, NOT_READ};
+use crate::hat_pictures::{centred, write_each, NOTHING_SHOWN, NOT_READ};
 use crate::hats::{line, write_list, Bonus};
 use crate::igz::{self, Objects};
-use crate::output::Output;
+use crate::output::{Output, Shown};
 use crate::pak;
 use crate::render::{draw, Cover, Look, Part, Sheen, Texture};
 use crate::upgrades::{by_path, ENGLISH};
@@ -52,17 +62,43 @@ use std::sync::Mutex;
 const IGZ: &str = ".igz";
 const TRACKERS: &str = "CollectibleTrackers";
 const TRACKER: &str = "CHatCollectibleTracker";
-const TRACKER_HAT: usize = 0x90;
-const TRACKER_ATTRIBUTES: usize = 0x98;
-const TRACKER_NUMBER: usize = 0x9c;
+/// From where a tracker's hat is.
+const TRACKER_ATTRIBUTES: usize = 0x08;
+const TRACKER_NUMBER: usize = 0x0c;
 const ATTRIBUTE: usize = 0x08;
 const AMOUNT: usize = 0x0c;
-/// The four stats the older games have too, by their numbers here and the
-/// names `hats.json` has for them, in the order the games show them.
-const STATS: [(u32, &str); 4] = [(43, "critical"), (3, "armor"), (41, "speed"), (36, "elemental")];
-/// And those only this game's hats add to: health, and how much harder a
-/// critical hit is.
-const MORE_STATS: [(u32, &str); 2] = [(1, "health"), (56, "critical_damage")];
+/// What differs between the two games.
+pub struct Layout {
+    /// Where a tracker has its hat, with what it adds and its number after.
+    hat: usize,
+    /// Where it has the material of the hat's flat picture, for the one hat
+    /// without a model. Imaginators' hasn't been looked for.
+    icon: Option<usize>,
+    /// The four stats the older games have too, by their numbers here and
+    /// the names `hats.json` has for them, in the order the games show them.
+    stats: [(u32, &'static str); 4],
+    /// And those only these games' hats add to: health, and how much harder
+    /// a critical hit is.
+    more_stats: [(u32, &'static str); 2],
+}
+
+/// Its stats' numbers are not Imaginators': 41 is a critical hit here and
+/// speed there.
+pub const SUPERCHARGERS: Layout = Layout {
+    hat: 0x78,
+    icon: Some(0x0c),
+    stats: [(41, "critical"), (3, "armor"), (40, "speed"), (35, "elemental")],
+    more_stats: [(1, "health"), (54, "critical_damage")],
+};
+pub const IMAGINATORS: Layout = Layout {
+    hat: 0x90,
+    icon: None,
+    stats: [(43, "critical"), (3, "armor"), (41, "speed"), (36, "elemental")],
+    more_stats: [(1, "health"), (56, "critical_damage")],
+};
+/// The archive of the flat pictures.
+const ICONS: &str = "archives/CollectibleTrackerIcons.pak";
+const IMAGE: &str = "image";
 /// More than any hat adds, so a number read from the wrong place is told.
 const MOST: f32 = 250.0;
 
@@ -146,6 +182,8 @@ struct Hat {
     name: String,
     /// Its archive's name.
     file: String,
+    /// The material of its flat picture.
+    icon: Option<String>,
     /// Each stat's number and amount.
     adds: Vec<(u32, u32)>,
 }
@@ -155,17 +193,18 @@ pub struct Hats<'a> {
     paths: HashMap<String, usize>,
     /// `permanent.pak`, which has some of the pictures.
     permanent: &'a pak::Pak<'a>,
+    layout: &'static Layout,
     language: &'static str,
     hats: BTreeMap<u32, Hat>,
 }
 
 impl<'a> Hats<'a> {
     /// None for a copy whose list of hats doesn't read.
-    pub fn find(game: &Path, permanent: &'a pak::Pak<'a>, language: Option<&str>) -> Option<Self> {
+    pub fn find(game: &Path, permanent: &'a pak::Pak<'a>, layout: &'static Layout, language: Option<&str>) -> Option<Self> {
         let copy = Copy::open(game).ok()?;
         let paths = by_path(&copy, "");
-        let (language, hats) = read(permanent, language)?;
-        Some(Hats { copy, paths, permanent, language, hats })
+        let (language, hats) = read(permanent, layout, language)?;
+        Some(Hats { copy, paths, permanent, layout, language, hats })
     }
 
     pub fn count(&self) -> usize {
@@ -189,13 +228,15 @@ impl<'a> Hats<'a> {
             |hat| {
                 let own = whole(&format!("archives/{}.pak", hat.file))?;
                 let own = pak::open(&own)?;
-                let parts = model(&[&[&own], shared.as_slice()].concat(), &hat.file).ok_or(NOT_READ)?;
-                draw(&parts).ok_or_else(|| NOTHING_SHOWN.to_string())
+                match model(&[&[&own], shared.as_slice()].concat(), &hat.file) {
+                    Some(parts) => draw(&parts).ok_or_else(|| NOTHING_SHOWN.to_string()),
+                    None => hat.icon.as_ref().and_then(|icon| flat(&whole(ICONS).ok()?, icon)).ok_or_else(|| NOT_READ.to_string()),
+                }
             },
             out,
             done,
         )?;
-        write_list(out, self.language, self.hats.iter().map(|(&number, hat)| hat.line(number)))
+        write_list(out, self.language, self.hats.iter().map(|(&number, hat)| hat.line(number, self.layout)))
     }
 }
 
@@ -203,11 +244,11 @@ impl Hat {
     /// A hat that adds only to stats the older games don't have says nothing
     /// of the four they do, so that it isn't taken for one that adds
     /// nothing.
-    fn line(&self, number: u32) -> String {
+    fn line(&self, number: u32, layout: &Layout) -> String {
         let adds = |stats: &[(u32, &'static str)]| -> Vec<Bonus> {
             stats.iter().filter_map(|&(stat, name)| Some((name, self.adds.iter().find(|adds| adds.0 == stat)?.1))).collect()
         };
-        let (bonuses, more) = (adds(&STATS), adds(&MORE_STATS));
+        let (bonuses, more) = (adds(&layout.stats), adds(&layout.more_stats));
         let known = (!bonuses.is_empty() || more.is_empty()).then_some(bonuses.as_slice());
         line(number, &self.name, known, &more)
     }
@@ -224,7 +265,7 @@ fn file(archives: &[&pak::Pak], name: &str) -> Option<Vec<u8>> {
 /// The hats by their numbers, with their names in `language` or in English,
 /// and which. One whose name or stats don't read is left out, and so are
 /// two with one number, as either could be the figure's.
-fn read(permanent: &pak::Pak, language: Option<&str>) -> Option<(&'static str, BTreeMap<u32, Hat>)> {
+fn read(permanent: &pak::Pak, layout: &Layout, language: Option<&str>) -> Option<(&'static str, BTreeMap<u32, Hat>)> {
     let trackers = file(&[permanent], &format!("{TRACKERS}{IGZ}"))?;
     let trackers = Objects::read(&trackers)?;
     let (language, names) = language.and_then(|wanted| names(permanent, wanted)).or_else(|| names(permanent, ENGLISH))?;
@@ -233,10 +274,11 @@ fn read(permanent: &pak::Pak, language: Option<&str>) -> Option<(&'static str, B
     for (object, tracker) in trackers.named()?.into_iter().filter(|&(_, tracker)| trackers.kind(tracker) == Some(TRACKER)) {
         let hat = || {
             let name = names.get(object).map(|name| name.trim()).filter(|name| !name.is_empty())?;
-            let (file, _) = trackers.outside(tracker, TRACKER_HAT)?;
-            Some(Hat { name: name.to_string(), file: file.to_string(), adds: adds(&trackers, tracker)? })
+            let (file, _) = trackers.outside(tracker, layout.hat)?;
+            let icon = layout.icon.and_then(|icon| Some(trackers.outside(tracker, icon)?.0.to_string()));
+            Some(Hat { name: name.to_string(), file: file.to_string(), icon, adds: adds(&trackers, tracker + layout.hat)? })
         };
-        let number = trackers.word(tracker, TRACKER_NUMBER)?;
+        let number = trackers.word(tracker, layout.hat + TRACKER_NUMBER)?;
         if let Some(hat) = hat() {
             if hats.insert(number, hat).is_some() {
                 twice.push(number);
@@ -247,8 +289,9 @@ fn read(permanent: &pak::Pak, language: Option<&str>) -> Option<(&'static str, B
     (!hats.is_empty()).then_some((language, hats))
 }
 
-fn adds(trackers: &Objects, tracker: usize) -> Option<Vec<(u32, u32)>> {
-    let Some(list) = trackers.object(tracker, TRACKER_ATTRIBUTES) else {
+/// What the tracker whose hat is at `hat` adds.
+fn adds(trackers: &Objects, hat: usize) -> Option<Vec<(u32, u32)>> {
+    let Some(list) = trackers.object(hat, TRACKER_ATTRIBUTES) else {
         return Some(Vec::new());
     };
     let amount = |amount: f32| (amount.fract() == 0.0 && (1.0..=MOST).contains(&amount)).then_some(amount as u32);
@@ -265,6 +308,15 @@ fn names(permanent: &pak::Pak, wanted: &str) -> Option<(&'static str, HashMap<St
     let is_name = |text: usize| texts.word(text, LOCALIZED_FIELD).and_then(|field| fields.get((field & 0x7fff_ffff) as usize)) == Some(&HAT_NAME);
     let named = texts.of_kind(LOCALIZED).filter(|&text| is_name(text));
     Some((language, named.filter_map(|text| Some((texts.outside(text, LOCALIZED_OBJECT)?.1.to_string(), texts.text(text, LOCALIZED_TEXT)?.to_string()))).collect()))
+}
+
+/// The hat's flat picture, by its material's name.
+fn flat(icons: &[u8], material: &str) -> Option<Shown> {
+    let icons = pak::open(icons).ok()?;
+    let material = file(&[&icons], &format!("{material}{IGZ}"))?;
+    let picture = Objects::read(&material)?.outside_in(IMAGE).next()?.to_string();
+    let (rgba, width, height) = super::shown(&igz::read(&file(&[&icons], &format!("{picture}{IGZ}"))?)?).ok()?;
+    (width == height).then(|| (centred(&rgba, width), width, height))
 }
 
 /// The hat's model, turned so that up is along y, from its own archive, the
@@ -643,18 +695,21 @@ mod tests {
 
     /// The list of hats: each with its tracker's name, its file, its number
     /// and what it adds.
-    fn trackers(hats: &[(&str, &str, u32, &[(u32, f32)])]) -> Vec<u8> {
+    fn trackers(layout: &Layout, hats: &[(&str, &str, u32, &[(u32, f32)])]) -> Vec<u8> {
         let mut build = Build::new();
         for &(object, file, number, adds) in hats {
             let adds: Vec<u32> = adds.iter().map(|&(stat, amount)| build.object("CCharacterAttribute", 0x10, &[(ATTRIBUTE, stat), (AMOUNT, amount.to_bits())])).collect();
             let list = build.words(&adds);
             let list = build.object("CCharacterAttributeList", 0x18, &[(0x08, adds.len() as u32), (0x14, list)]);
             let hat = build.outside(file, "aHat", true);
-            let tracker = build.object(TRACKER, 0xa0, &[(TRACKER_HAT, hat), (TRACKER_ATTRIBUTES, list), (TRACKER_NUMBER, number)]);
+            let icon = build.outside(&format!("icon_{file}"), "anIcon", true);
+            let mut fields = vec![(layout.hat, hat), (layout.hat + TRACKER_ATTRIBUTES, list), (layout.hat + TRACKER_NUMBER, number)];
+            fields.extend(layout.icon.map(|at| (at, icon)));
+            let tracker = build.object(TRACKER, 0xa0, &fields);
             build.name(object, tracker);
         }
         // Headgear for a created character, which has no number.
-        let other = build.object("CCYOSLootCollectibleTracker", 0xa0, &[(TRACKER_NUMBER, 77)]);
+        let other = build.object("CCYOSLootCollectibleTracker", 0xa0, &[(layout.hat + TRACKER_NUMBER, 77)]);
         build.name("Hat_other", other);
         build.finish()
     }
@@ -773,7 +828,7 @@ mod tests {
 
     #[test]
     fn a_hats_name_and_bonuses_come_from_the_games_list() {
-        let list = trackers(&[
+        let list = trackers(&IMAGINATORS, &[
             ("Hat_a", "a_hatData", 12, &[(36, 5.0), (43, 2.0), (1, 10.0)]),
             ("Hat_b", "b_hatData", 7, &[(1, 20.0), (56, 3.0)]),
             ("Hat_c", "c_hatData", 260, &[]),
@@ -796,8 +851,8 @@ mod tests {
         );
         let permanent = pak::open(&permanent).unwrap();
         let lines = |wanted| {
-            let (language, hats) = read(&permanent, wanted).unwrap();
-            (language, hats.iter().map(|(&number, hat)| hat.line(number)).collect::<Vec<_>>())
+            let (language, hats) = read(&permanent, &IMAGINATORS, wanted).unwrap();
+            (language, hats.iter().map(|(&number, hat)| hat.line(number, &IMAGINATORS)).collect::<Vec<_>>())
         };
         let (own, danish) = lines(Some("da"));
         assert_eq!(own, "da");
@@ -813,6 +868,25 @@ mod tests {
             assert_eq!(lines(wanted).0, "en");
         }
         assert!(lines(None).1[0].contains(r#""name":"B""#));
+    }
+
+    #[test]
+    fn superchargers_hats_are_read_with_its_own_numbers() {
+        let list = trackers(&SUPERCHARGERS, &[("Hat_a", "a_hatData", 12, &[(41, 2.0), (40, 6.0), (35, 5.0), (3, 7.0)]), ("Hat_b", "b_hatData", 7, &[(54, 3.0)])]);
+        let permanent = build_chunked(
+            0x0b,
+            &[("out/LooseData/CollectibleTrackers.igz", &list), ("out/LooseData/CollectibleTrackers_en.lng", &language(&[("Hat_a", "A"), ("Hat_b", "B")]))],
+        );
+        let permanent = pak::open(&permanent).unwrap();
+        let (_, hats) = read(&permanent, &SUPERCHARGERS, None).unwrap();
+        assert_eq!(hats[&12].file, "a_hatData");
+        assert_eq!(
+            hats[&12].line(12, &SUPERCHARGERS),
+            r#"{"id":12,"name":"A","bonuses":[{"stat":"critical","amount":2},{"stat":"armor","amount":7},{"stat":"speed","amount":6},{"stat":"elemental","amount":5}]}"#
+        );
+        assert_eq!(hats[&7].line(7, &SUPERCHARGERS), r#"{"id":7,"name":"B","more":[{"stat":"critical_damage","amount":3}]}"#);
+        // Read as the other game's, its trackers have no hats.
+        assert!(read(&permanent, &IMAGINATORS, None).is_none());
     }
 
     #[test]
@@ -872,13 +946,13 @@ mod tests {
         let permanent = build_chunked(
             0x0b,
             &[
-                ("out/LooseData/CollectibleTrackers.igz", &trackers(&[("Hat_a", "a_hatData", 12, &[]), ("Hat_b", "b_hatData", 7, &[])])),
+                ("out/LooseData/CollectibleTrackers.igz", &trackers(&IMAGINATORS, &[("Hat_a", "a_hatData", 12, &[]), ("Hat_b", "b_hatData", 7, &[])])),
                 ("out/LooseData/CollectibleTrackers_en.lng", &language(&names)),
             ],
         );
         put(&game.join("content/archives"), &[("A_hatData.pak", hat("a_hatData", &[("plain", 0)])), ("permanent.pak", permanent.clone())]);
         let permanent = pak::open(&permanent).unwrap();
-        let hats = Hats::find(&game, &permanent, None).unwrap();
+        let hats = Hats::find(&game, &permanent, &IMAGINATORS, None).unwrap();
         assert_eq!(hats.count(), 2);
         let mut out = Output::new(&game);
         let done = std::sync::atomic::AtomicUsize::new(0);
@@ -891,6 +965,43 @@ mod tests {
         // It has its line in the list all the same.
         assert!(std::fs::read_to_string(game.join("hats.json")).unwrap().contains(r#"{"id":7,"name":"B","bonuses":[]}"#));
         assert_eq!(out.skipped().collect::<Vec<_>>(), [("hats/7", NOT_READ)]);
+        std::fs::remove_dir_all(game).unwrap();
+    }
+
+    #[test]
+    fn a_hat_without_a_model_gets_its_flat_picture_in_superchargers() {
+        let game = temporary("hats-superchargers");
+        let hats = [("Hat_a", "a_hatData", 12, &[][..]), ("Hat_b", "b_hatData", 7, &[]), ("Hat_c", "c_hatData", 8, &[])];
+        let permanent = build_chunked(
+            0x0b,
+            &[
+                ("out/LooseData/CollectibleTrackers.igz", &trackers(&SUPERCHARGERS, &hats)),
+                ("out/LooseData/CollectibleTrackers_en.lng", &language(&[("Hat_a", "A"), ("Hat_b", "B"), ("Hat_c", "C")])),
+            ],
+        );
+        // The second and the third have a file but no model, and only the
+        // second a flat picture.
+        let empty = |file: &str| build_chunked(0x0b, &[(&format!("out/hats/{file}.igz"), &Build::new().finish())]);
+        let mut material = Build::new();
+        material.outside("b_picture", IMAGE, true);
+        let icons = build_chunked(0x0b, &[("out/icon_b_hatData.igz", &material.finish()), ("out/textures/b_picture.igz", &build_picture(4, &[0xff; 1024]))]);
+        put(
+            &game.join("content/archives"),
+            &[
+                ("a_hatData.pak", hat("a_hatData", &[("plain", 0)])),
+                ("b_hatData.pak", empty("b_hatData")),
+                ("c_hatData.pak", empty("c_hatData")),
+                ("CollectibleTrackerIcons.pak", icons),
+                ("permanent.pak", permanent.clone()),
+            ],
+        );
+        let permanent = pak::open(&permanent).unwrap();
+        let mut out = Output::new(&game);
+        Hats::find(&game, &permanent, &SUPERCHARGERS, None).unwrap().write(&mut out, &|| {}).unwrap();
+        // How wide each picture is: drawn, and as the game has it.
+        let wide = |number: u32| std::fs::read(game.join(format!("hats/{number}.png"))).ok().map(|png| u32::from_be_bytes(png[16..20].try_into().unwrap()));
+        assert_eq!([12, 7, 8].map(wide), [Some(256), Some(4), None]);
+        assert_eq!(out.skipped().collect::<Vec<_>>(), [("hats/8", NOT_READ)]);
         std::fs::remove_dir_all(game).unwrap();
     }
 

@@ -271,7 +271,7 @@ fn shown_in_shop(archive: &[u8]) -> Option<Shown> {
 }
 
 /// A square picture without its haze, what is left moved to the middle.
-fn centred(rgba: &[u8], side: usize) -> Vec<u8> {
+pub fn centred(rgba: &[u8], side: usize) -> Vec<u8> {
     let seen = |at: usize| rgba[at * 4 + 3] >= SHOP_HAZE;
     // How far to move it one way, from the first and the last place seen.
     let shift = |place: fn(usize, usize) -> usize| {
