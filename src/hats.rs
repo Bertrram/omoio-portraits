@@ -125,7 +125,7 @@ impl Hats {
         };
         let lines = hats.iter().map(|(&id, (name, bonuses))| {
             let bonuses: Vec<Bonus> = STATS.iter().zip(bonuses).map(|(&(_, stat), &amount)| (stat, amount)).filter(|&(_, amount)| amount > 0).collect();
-            line(id, name, Some(&bonuses), &[])
+            line(id, name, Some(&bonuses), &[], None)
         });
         write_list(out, language, lines)?;
         Ok(hats.len())
@@ -209,15 +209,17 @@ fn names(archive: &[u8], language: Option<&str>) -> Option<(&'static str, Vec<St
 pub type Bonus = (&'static str, u32);
 
 /// A hat's line in `hats.json`: what it adds to the four stats every game
-/// has, `None` for a hat that adds only to others, and to those others.
-pub fn line(id: u32, name: &str, bonuses: Option<&[Bonus]>, more: &[Bonus]) -> String {
+/// has, `None` for a hat that adds only to others, to those others, and the
+/// game's own sentence on where it is found, for a game that has one.
+pub fn line(id: u32, name: &str, bonuses: Option<&[Bonus]>, more: &[Bonus], place: Option<&str>) -> String {
     let list = |field: &str, bonuses: &[Bonus]| {
         let bonuses: Vec<String> = bonuses.iter().map(|(stat, amount)| format!("{{\"stat\":\"{stat}\",\"amount\":{amount}}}")).collect();
         format!(",\"{field}\":[{}]", bonuses.join(","))
     };
     let bonuses = bonuses.map_or(String::new(), |bonuses| list("bonuses", bonuses));
     let more = if more.is_empty() { String::new() } else { list("more", more) };
-    format!("{{\"id\":{id},\"name\":{}{bonuses}{more}}}", quoted(name))
+    let place = place.map_or(String::new(), |place| format!(",\"where\":{}", quoted(place)));
+    format!("{{\"id\":{id},\"name\":{}{bonuses}{more}{place}}}", quoted(name))
 }
 
 /// Writes the hats' lines as `hats.json`.

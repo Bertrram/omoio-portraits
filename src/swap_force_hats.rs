@@ -46,6 +46,10 @@ use std::sync::Mutex;
 
 const TEXT: &str = ".igx";
 const TRACKER: &str = "CHatCollectibleTracker";
+/// Any tracker's material for its flat picture, `<file>.<name>`.
+pub const TRACKER_ICON: &str = "_iconJuiceMaterial";
+/// The field of the sentence on how to get it, shown while a player hasn't.
+const LOCKED: &str = "CPurchaseableCollectibleTracker::_lockedDescription";
 /// Fields of the text files.
 const TRACKER_NUMBER: &str = "_hatId";
 const TRACKER_HAT: &str = "_hat";
@@ -59,10 +63,10 @@ const HAT: &str = "CHat";
 const HAT_MODEL: &str = "_modelName";
 /// The four stats the older games have too, by the game's names for them and
 /// by those in `hats.json`, in the order the games show them.
-const STATS: [(&str, &str); 4] =
+pub const STATS: [(&str, &str); 4] =
     [("eCA_CriticalHitChance", "critical"), ("eCA_BaseResistance", "armor"), ("eCA_Speed", "speed"), ("eCA_BaseElementalBoost", "elemental")];
 /// And the others: health, and how much harder a critical hit is.
-const MORE_STATS: [(&str, &str); 2] = [(FIRST_STAT, "health"), ("eCA_CriticalHitMultiplier", "critical_damage")];
+pub const MORE_STATS: [(&str, &str); 2] = [(FIRST_STAT, "health"), ("eCA_CriticalHitMultiplier", "critical_damage")];
 const FIRST_STAT: &str = "eCA_MaximumHealth";
 /// More than any hat adds.
 const MOST: f32 = 250.0;
@@ -119,7 +123,7 @@ const WATER: &str = "CWaterMaterial";
 const BIND: &str = "igTextureBindAttr2";
 const BIND_SLOT: usize = 0x08;
 const BIND_TEXTURE: usize = 0x10;
-const TEXTURE_FILE: usize = 0x3c;
+pub const TEXTURE_FILE: usize = 0x3c;
 const TINT: &str = "igColorAttr";
 const HOLES: &str = "CAlphaClipAttr";
 const THROUGH: &str = "igBlendStateAttr";
@@ -137,6 +141,8 @@ struct Hat {
     object: String,
     /// Each stat's name and amount.
     adds: Vec<(String, u32)>,
+    /// The game's own sentence on where it is found.
+    place: Option<String>,
 }
 
 pub struct Hats<'a> {
@@ -192,18 +198,18 @@ impl Hat {
         let adds = |stats: &[(&str, &'static str)]| -> Vec<Bonus> {
             stats.iter().filter_map(|&(stat, name)| Some((name, self.adds.iter().find(|adds| adds.0 == stat)?.1))).collect()
         };
-        full_line(number, &self.name, &adds(&STATS), &adds(&MORE_STATS))
+        full_line(number, &self.name, &adds(&STATS), &adds(&MORE_STATS), self.place.as_deref())
     }
 }
 
 /// One of the objects of a text file: its name, its kind, its fields, each
 /// with its value or what it refers to, and the objects it lists.
 #[derive(Default)]
-struct Written {
-    name: String,
-    kind: String,
-    fields: HashMap<String, String>,
-    items: Vec<String>,
+pub struct Written {
+    pub name: String,
+    pub kind: String,
+    pub fields: HashMap<String, String>,
+    pub items: Vec<String>,
 }
 
 /// The objects of a text file, which is XML with no text between its tags.
@@ -230,7 +236,7 @@ fn written(text: &str) -> Vec<Written> {
                     object.fields.insert(name, value);
                 }
             }
-            ("listitem", Some(object)) => object.items.extend(take("ref")),
+            ("listitem", Some(object)) => object.items.extend(take("ref").or_else(|| take("value"))),
             _ => {}
         }
     }
@@ -241,7 +247,7 @@ fn unescaped(value: &str) -> String {
     value.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&")
 }
 
-fn text(archive: &pak::Pak, name: &str) -> Option<Vec<Written>> {
+pub fn text(archive: &pak::Pak, name: &str) -> Option<Vec<Written>> {
     Some(written(&String::from_utf8(file(&[archive], &format!("{name}{TEXT}"))?).ok()?))
 }
 
@@ -250,7 +256,8 @@ fn text(archive: &pak::Pak, name: &str) -> Option<Vec<Written>> {
 /// two with one number, as either could be the figure's.
 fn read(permanent: &pak::Pak, language: Option<&str>) -> Option<(&'static str, BTreeMap<u32, Hat>)> {
     let trackers = text(permanent, TRACKERS)?;
-    let (language, names) = language.and_then(|wanted| names(permanent, wanted)).or_else(|| names(permanent, ENGLISH))?;
+    let (language, names) = language.and_then(|wanted| texts(permanent, wanted, HAT_NAME)).or_else(|| texts(permanent, ENGLISH, HAT_NAME))?;
+    let places = places(permanent, language);
     let by_name: HashMap<&str, &Written> = trackers.iter().map(|object| (object.name.as_str(), object)).collect();
     let mut hats = BTreeMap::new();
     let mut twice = Vec::new();
@@ -258,7 +265,7 @@ fn read(permanent: &pak::Pak, language: Option<&str>) -> Option<(&'static str, B
         let hat = || {
             let name = names.get(&tracker.name).map(|name| name.trim()).filter(|name| !name.is_empty())?;
             let (file, object) = tracker.fields.get(TRACKER_HAT)?.split_once('.')?;
-            Some(Hat { name: name.to_string(), file: file.to_string(), object: object.to_string(), adds: adds(&by_name, tracker)? })
+            Some(Hat { name: name.to_string(), file: file.to_string(), object: object.to_string(), adds: adds(&by_name, tracker, &[])?, place: places.get(&tracker.name).cloned() })
         };
         let Some(number) = tracker.fields.get(TRACKER_NUMBER).and_then(|name| number(name)) else {
             continue;
@@ -278,8 +285,9 @@ fn number(name: &str) -> Option<u32> {
     NUMBERS.iter().find(|&&(_, own)| own == name).map(|&(number, _)| number)
 }
 
-/// What a tracker's hat adds. None when one of its stats isn't known here.
-fn adds(objects: &HashMap<&str, &Written>, tracker: &Written) -> Option<Vec<(String, u32)>> {
+/// What a tracker's hat adds, or another thing that can add to `others` too.
+/// None when one of its stats isn't known here.
+pub fn adds(objects: &HashMap<&str, &Written>, tracker: &Written, others: &[(&str, &str)]) -> Option<Vec<(String, u32)>> {
     let Some(list) = tracker.fields.get(TRACKER_ATTRIBUTES) else {
         return Some(Vec::new());
     };
@@ -289,23 +297,32 @@ fn adds(objects: &HashMap<&str, &Written>, tracker: &Written) -> Option<Vec<(Str
         let one = own(item)?;
         let stat = one.fields.get(ATTRIBUTE).map_or(FIRST_STAT, String::as_str);
         let amount: f32 = one.fields.get(AMOUNT)?.parse().ok()?;
-        let known = STATS.iter().chain(&MORE_STATS).any(|&(known, _)| known == stat);
+        let known = STATS.iter().chain(&MORE_STATS).chain(others).any(|&(known, _)| known == stat);
         (known && amount.fract() == 0.0 && (1.0..=MOST).contains(&amount)).then(|| (stat.to_string(), amount as u32))
     };
     own(list)?.items.iter().map(one).collect()
 }
 
-/// The hats' names in a language, by the names of their trackers.
-fn names(permanent: &pak::Pak, wanted: &str) -> Option<(&'static str, HashMap<String, String>)> {
+/// The texts for one field in a language, such as the hats' names, by the
+/// names of their trackers.
+pub fn texts(permanent: &pak::Pak, wanted: &str, field: &str) -> Option<(&'static str, HashMap<String, String>)> {
     let &(language, _) = LANGUAGES.iter().find(|(code, _)| *code == wanted)?;
     let short = if language == "es-mx" { "mx" } else { language };
     let texts = text(permanent, &format!("{TRACKERS}_{short}"))?;
-    let name = |mut one: Written| {
-        let is_name = one.fields.get(LOCALIZED_FIELD)?.strip_prefix("metafield.")? == HAT_NAME;
+    let named = |mut one: Written| {
+        let is_wanted = one.fields.get(LOCALIZED_FIELD)?.strip_prefix("metafield.")? == field;
         let tracker = one.fields.get(LOCALIZED_OBJECT)?.split_once('.')?.1.to_string();
-        is_name.then_some((tracker, one.fields.remove(LOCALIZED_TEXT)?))
+        is_wanted.then_some((tracker, one.fields.remove(LOCALIZED_TEXT)?))
     };
-    Some((language, texts.into_iter().filter_map(name).collect()))
+    Some((language, texts.into_iter().filter_map(named).collect()))
+}
+
+/// The game's own sentence on where each thing is found, on one line, by the
+/// names of their trackers. None for a language that doesn't read.
+pub fn places(permanent: &pak::Pak, language: &str) -> HashMap<String, String> {
+    let locked = texts(permanent, language, LOCKED).map_or_else(HashMap::new, |(_, locked)| locked);
+    let one_line = |text: String| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    locked.into_iter().map(|(tracker, text)| (tracker, one_line(text))).filter(|(_, text)| !text.is_empty()).collect()
 }
 
 /// The hat's model, turned so that up is along y, from its own archive, the
@@ -431,14 +448,14 @@ impl Model<'_> {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::igz::{self, fnv1a};
     use crate::pak::tests::build_chunked;
 
     /// A model or a material as the game writes one, all of its objects in
     /// one section, the first the list of those with a name.
-    struct Build {
+    pub struct Build {
         kinds: Vec<String>,
         needed: Vec<String>,
         things: Vec<u32>,
@@ -449,7 +466,7 @@ mod tests {
     }
 
     impl Build {
-        fn new() -> Self {
+        pub fn new() -> Self {
             // A pointer of 0 leads nowhere, so nothing is there.
             let mut build = Build { kinds: Vec::new(), needed: Vec::new(), things: Vec::new(), memory: Vec::new(), bytes: vec![0; 4], starts: Vec::new(), named: Vec::new() };
             build.object("igObjectList", 0x18, &[]);
@@ -467,7 +484,7 @@ mod tests {
             self.block(&words.iter().flat_map(|word| word.to_be_bytes()).collect::<Vec<_>>())
         }
 
-        fn object(&mut self, kind: &str, size: usize, fields: &[(usize, u32)]) -> u32 {
+        pub fn object(&mut self, kind: &str, size: usize, fields: &[(usize, u32)]) -> u32 {
             let number = self.kinds.iter().position(|own| own == kind).unwrap_or_else(|| {
                 self.kinds.push(kind.to_string());
                 self.kinds.len() - 1
@@ -493,13 +510,13 @@ mod tests {
             self.memory.len() as u32 / 2 - 1
         }
 
-        fn outside(&mut self, file: &str, object: &str) -> u32 {
+        pub fn outside(&mut self, file: &str, object: &str) -> u32 {
             self.needed.extend([file.to_string(), format!("folder:/{file}.igz")]);
             self.things.extend([object, file].map(|name| fnv1a(&name.to_ascii_lowercase())));
             self.things.len() as u32 / 2 - 1
         }
 
-        fn finish(mut self) -> Vec<u8> {
+        pub fn finish(mut self) -> Vec<u8> {
             let named = self.named.clone();
             let objects = self.words(&named.iter().map(|&(_, object)| object).collect::<Vec<_>>());
             let names = self.words(&named.iter().flat_map(|&(name, _)| [0, name]).collect::<Vec<_>>());
@@ -621,7 +638,7 @@ mod tests {
     }
 
     fn wanted(object: &str) -> Hat {
-        Hat { name: String::new(), file: "a_hatData".to_string(), object: object.to_string(), adds: Vec::new() }
+        Hat { name: String::new(), file: "a_hatData".to_string(), object: object.to_string(), adds: Vec::new(), place: None }
     }
 
     #[test]
@@ -718,7 +735,7 @@ mod tests {
         let language = |names: &[(&str, &str)]| {
             let text = |(object, name): &(&str, &str)| {
                 let one = |field: &str, text: &str| format!("<object refname=\"t\" type=\"igLocalizedString\">\r\n<var name=\"_string\" value=\"{text}\"/><var name=\"_object\" ref=\"CollectibleTrackers.{object}\"/><var name=\"_field\" ref=\"metafield.{field}\"/></object>");
-                one(HAT_NAME, name) + &one("CPurchaseableCollectibleTracker::_lockedDescription", "Buy\r\nit > here")
+                one(HAT_NAME, name) + &one("CPurchaseableCollectibleTracker::_lockedDescription", "Buy\r\nit > here ")
             };
             format!("<igx>{}</igx>", names.iter().map(text).collect::<String>())
         };
@@ -742,8 +759,8 @@ mod tests {
         assert_eq!(
             danish,
             [
-                r#"{"id":15,"name":"Hue B","more":[{"stat":"health","amount":20},{"stat":"critical_damage","amount":3}]}"#,
-                r#"{"id":97,"name":"Bo's &lt; hue","bonuses":[{"stat":"critical","amount":2},{"stat":"speed","amount":5}],"more":[{"stat":"health","amount":10}]}"#,
+                r#"{"id":15,"name":"Hue B","more":[{"stat":"health","amount":20},{"stat":"critical_damage","amount":3}],"where":"Buy it > here"}"#,
+                r#"{"id":97,"name":"Bo's &lt; hue","bonuses":[{"stat":"critical","amount":2},{"stat":"speed","amount":5}],"more":[{"stat":"health","amount":10}],"where":"Buy it > here"}"#,
             ]
         );
         for wanted in [None, Some("da"), Some("xx")] {

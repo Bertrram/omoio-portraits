@@ -64,6 +64,8 @@ use std::sync::Mutex;
 pub const IGZ: &str = ".igz";
 pub const TRACKERS: &str = "CollectibleTrackers";
 const TRACKER: &str = "CHatCollectibleTracker";
+/// Where any tracker has the material of its flat picture.
+pub const TRACKER_ICON: usize = 0x0c;
 /// From where a tracker's hat is.
 const TRACKER_ATTRIBUTES: usize = 0x08;
 const TRACKER_NUMBER: usize = 0x0c;
@@ -89,7 +91,7 @@ pub struct Layout {
 /// speed there.
 pub const SUPERCHARGERS: Layout = Layout {
     hat: 0x78,
-    icon: Some(0x0c),
+    icon: Some(TRACKER_ICON),
     stats: [(41, "critical"), (3, "armor"), (40, "speed"), (35, "elemental")],
     more_stats: [(1, "health"), (54, "critical_damage")],
 };
@@ -100,8 +102,11 @@ pub const IMAGINATORS: Layout = Layout {
     more_stats: [(1, "health"), (56, "critical_damage")],
 };
 /// The archive of the flat pictures.
-const ICONS: &str = "archives/CollectibleTrackerIcons.pak";
+pub const ICONS: &str = "archives/CollectibleTrackerIcons.pak";
 const IMAGE: &str = "image";
+/// Wider or higher than any of them. A square around a damaged size would
+/// fill the memory.
+const MOST_WIDE: usize = 1024;
 /// More than any hat adds, so a number read from the wrong place is told.
 const MOST: f32 = 250.0;
 
@@ -235,7 +240,7 @@ impl<'a> Hats<'a> {
                 let own = pak::open(&own)?;
                 match model(&[&[&own], shared.as_slice()].concat(), &hat.file) {
                     Some(parts) => draw(&parts).ok_or_else(|| NOTHING_SHOWN.to_string()),
-                    None => hat.icon.as_ref().and_then(|icon| flat(&whole(ICONS).ok()?, icon)).ok_or_else(|| NOT_READ.to_string()),
+                    None => hat.icon.as_ref().and_then(|icon| flat(&pak::open(&whole(ICONS).ok()?).ok()?, icon)).ok_or_else(|| NOT_READ.to_string()),
                 }
             },
             out,
@@ -250,15 +255,15 @@ impl Hat {
         let adds = |stats: &[(u32, &'static str)]| -> Vec<Bonus> {
             stats.iter().filter_map(|&(stat, name)| Some((name, self.adds.iter().find(|adds| adds.0 == stat)?.1))).collect()
         };
-        full_line(number, &self.name, &adds(&layout.stats), &adds(&layout.more_stats))
+        full_line(number, &self.name, &adds(&layout.stats), &adds(&layout.more_stats), None)
     }
 }
 
 /// A hat's line. One that adds only to stats the older games don't have says
 /// nothing of the four they do, so that it isn't taken for one that adds
 /// nothing.
-pub fn full_line(number: u32, name: &str, bonuses: &[Bonus], more: &[Bonus]) -> String {
-    line(number, name, (!bonuses.is_empty() || more.is_empty()).then_some(bonuses), more)
+pub fn full_line(number: u32, name: &str, bonuses: &[Bonus], more: &[Bonus], place: Option<&str>) -> String {
+    line(number, name, (!bonuses.is_empty() || more.is_empty()).then_some(bonuses), more, place)
 }
 
 /// A file of one of the archives, the first that has it.
@@ -275,7 +280,7 @@ pub fn file(archives: &[&pak::Pak], name: &str) -> Option<Vec<u8>> {
 fn read(permanent: &pak::Pak, layout: &Layout, language: Option<&str>) -> Option<(&'static str, BTreeMap<u32, Hat>)> {
     let trackers = file(&[permanent], &format!("{TRACKERS}{IGZ}"))?;
     let trackers = Objects::read(&trackers)?;
-    let (language, names) = language.and_then(|wanted| names(permanent, wanted)).or_else(|| names(permanent, ENGLISH))?;
+    let (language, names) = language.and_then(|wanted| texts(permanent, wanted, HAT_NAME)).or_else(|| texts(permanent, ENGLISH, HAT_NAME))?;
     let mut hats = BTreeMap::new();
     let mut twice = Vec::new();
     for (object, tracker) in trackers.named()?.into_iter().filter(|&(_, tracker)| trackers.kind(tracker) == Some(TRACKER)) {
@@ -305,25 +310,33 @@ fn adds(trackers: &Objects, hat: usize) -> Option<Vec<(u32, u32)>> {
     trackers.list(list)?.into_iter().map(|one| Some((trackers.word(one, ATTRIBUTE)?, amount(trackers.float(one, AMOUNT)?)?))).collect()
 }
 
-/// The hats' names in a language, by the names of their trackers.
-fn names(permanent: &pak::Pak, wanted: &str) -> Option<(&'static str, HashMap<String, String>)> {
+/// The texts for one field in a language, such as the hats' names, by the
+/// names of their trackers.
+pub fn texts(permanent: &pak::Pak, wanted: &str, field: &str) -> Option<(&'static str, HashMap<String, String>)> {
     let &(language, _) = crate::upgrades::LANGUAGES.iter().find(|(code, _)| *code == wanted)?;
     let short = if language == "es-mx" { "mx" } else { language };
     let texts = file(&[permanent], &format!("{TRACKERS}_{short}.lng"))?;
     let texts = Objects::read(&texts)?;
     let fields: Vec<&str> = texts.outside_names().filter(|&(space, _)| space == FIELDS).map(|(_, field)| field).collect();
-    let is_name = |text: usize| texts.word(text, LOCALIZED_FIELD).and_then(|field| fields.get((field & 0x7fff_ffff) as usize)) == Some(&HAT_NAME);
-    let named = texts.of_kind(LOCALIZED).filter(|&text| is_name(text));
+    let is_wanted = |text: usize| texts.word(text, LOCALIZED_FIELD).and_then(|number| fields.get((number & 0x7fff_ffff) as usize)) == Some(&field);
+    let named = texts.of_kind(LOCALIZED).filter(|&text| is_wanted(text));
     Some((language, named.filter_map(|text| Some((texts.outside(text, LOCALIZED_OBJECT)?.1.to_string(), texts.text(text, LOCALIZED_TEXT)?.to_string()))).collect()))
 }
 
-/// The hat's flat picture, by its material's name.
-fn flat(icons: &[u8], material: &str) -> Option<Shown> {
-    let icons = pak::open(icons).ok()?;
-    let material = file(&[&icons], &format!("{material}{IGZ}"))?;
-    let picture = Objects::read(&material)?.outside_in(IMAGE).next()?.to_string();
-    let (rgba, width, height) = super::shown(&igz::read(&file(&[&icons], &format!("{picture}{IGZ}"))?)?).ok()?;
-    (width == height).then(|| (centred(&rgba, width), width, height))
+/// A flat picture, by its material's name.
+pub fn flat(icons: &pak::Pak, material: &str) -> Option<Shown> {
+    let material = file(&[icons], &format!("{material}{IGZ}"))?;
+    let material = Objects::read(&material)?;
+    let picture = material.outside_in(IMAGE).next()?;
+    square(icons, picture)
+}
+
+/// The picture of this name in the archive, in the middle of a square. A few
+/// are wider than they are high, such as SWAP Force's ship in a bottle.
+pub fn square(icons: &pak::Pak, picture: &str) -> Option<Shown> {
+    let (rgba, width, height) = super::shown(&igz::read(&file(&[icons], &format!("{picture}{IGZ}"))?)?).ok()?;
+    let side = width.max(height);
+    (side <= MOST_WIDE).then(|| (centred(&super::squared(&rgba, width, height), side), side, side))
 }
 
 /// The hat's model, turned so that up is along y, from its own archive, the
@@ -614,7 +627,7 @@ fn follow(objects: &Objects, stream: usize, found: &mut Set) -> Option<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::igz::tests::{build_picture, build_with_memory};
     use crate::pak::tests::build_chunked;
@@ -626,7 +639,7 @@ mod tests {
 
     /// A file of the game's, its first object the list of those with a name.
     #[derive(Default)]
-    struct Build {
+    pub struct Build {
         kinds: Vec<String>,
         strings: Vec<String>,
         outside: Vec<(u32, u32)>,
@@ -637,7 +650,7 @@ mod tests {
     }
 
     impl Build {
-        fn new() -> Self {
+        pub fn new() -> Self {
             let mut build = Build::default();
             build.object("igObjectList", 0x40, &[]);
             build
@@ -655,11 +668,11 @@ mod tests {
             self.block(words.iter().flat_map(|word| word.to_be_bytes()).collect())
         }
 
-        fn text(&mut self, text: &str) -> u32 {
+        pub fn text(&mut self, text: &str) -> u32 {
             self.block([text.as_bytes(), &[0]].concat())
         }
 
-        fn object(&mut self, kind: &str, size: usize, fields: &[(usize, u32)]) -> u32 {
+        pub fn object(&mut self, kind: &str, size: usize, fields: &[(usize, u32)]) -> u32 {
             let number = self.kinds.iter().position(|own| own == kind).unwrap_or_else(|| {
                 self.kinds.push(kind.to_string());
                 self.kinds.len() - 1
@@ -672,7 +685,7 @@ mod tests {
             self.block(object)
         }
 
-        fn name(&mut self, name: &str, object: u32) {
+        pub fn name(&mut self, name: &str, object: u32) {
             let name = self.text(name);
             self.named.push((name, object));
         }
@@ -684,7 +697,7 @@ mod tests {
         }
 
         /// A handle to an object of another file, or the number of a field.
-        fn outside(&mut self, file: &str, object: &str, handle: bool) -> u32 {
+        pub fn outside(&mut self, file: &str, object: &str, handle: bool) -> u32 {
             let mark = if handle { HANDLE } else { 0 };
             let first = self.strings.len() as u32;
             self.strings.extend([file.to_string(), object.to_string()]);
@@ -700,7 +713,7 @@ mod tests {
             self.memory.len() as u32 - 1
         }
 
-        fn finish(mut self) -> Vec<u8> {
+        pub fn finish(mut self) -> Vec<u8> {
             let named = self.named.clone();
             let objects = self.words(&named.iter().map(|&(_, object)| object).collect::<Vec<_>>());
             let names = self.words(&named.iter().flat_map(|&(name, _)| [name, 0]).collect::<Vec<_>>());
@@ -736,9 +749,14 @@ mod tests {
 
     /// A language file with a name for each tracker, and another text for it.
     fn language(names: &[(&str, &str)]) -> Vec<u8> {
+        names_for(HAT_NAME, names)
+    }
+
+    /// The same for the names of another kind of tracker.
+    pub fn names_for(field: &str, names: &[(&str, &str)]) -> Vec<u8> {
         let mut build = Build::new();
         let about = build.outside(FIELDS, "CHatCollectibleTracker::_description", false);
-        let is_name = build.outside(FIELDS, HAT_NAME, false);
+        let is_name = build.outside(FIELDS, field, false);
         for (object, name) in names {
             let object = build.outside(TRACKERS, object, true);
             for (field, text) in [(is_name, *name), (about, "A hat.")] {
