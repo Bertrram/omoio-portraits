@@ -85,6 +85,7 @@ mod strm;
 mod survey;
 mod swap_force_hats;
 mod toys;
+mod treasures;
 mod upgrades;
 mod wua;
 
@@ -99,7 +100,7 @@ use std::process::ExitCode;
 const ROOTS: [&str; 2] = ["content/", "PS3_GAME/USRDIR/"];
 /// The archive in SWAP Force that holds every figure's portrait.
 const PORTRAITS: &str = "archives/characterillustrations.pak";
-/// And the one with its list of hats.
+/// And the one with its lists of hats and Legendary Treasures.
 const SWAP_FORCE_HATS: &str = "archives/permanent.pak";
 /// Trap Team's pictures, each in the archive of the screen that shows them:
 /// the Collection screen's figures, its traps, and the Villain Vault.
@@ -493,9 +494,11 @@ fn superchargers(game: &Path, collection: &[u8], out: &mut Output, language: Opt
     let toy_data = data_file(game, TOY_DATA)?.ok_or(NOT_KNOWN_GAME)?;
     let toy_data = pak::open(&toy_data)?;
     let hats = imaginators_hats::Hats::find(game, &toy_data, &imaginators_hats::SUPERCHARGERS, language);
-    let count = hats.as_ref().map_or(0, imaginators_hats::Hats::count);
+    let treasures = treasures::Treasures::superchargers(&toy_data, language);
+    let hat_count = hats.as_ref().map_or(0, imaginators_hats::Hats::count);
+    let count = hat_count + treasures.as_ref().map_or(0, treasures::Treasures::count);
     // The symbols, the badge and the terrains come after the toys, a step
-    // each, and then the hats.
+    // each, and then the hats and the treasures.
     let steps = toy_pictures(&collection, &toy_data, &toys::SUPERCHARGERS, out, 3 + count)?;
     let done = steps - 3 - count;
     let symbols = SUPERCHARGERS_ELEMENTS.map(|element| (format!("element-{element}"), format!("!SkyStonesElementicons_{element}_C`tga")));
@@ -522,6 +525,9 @@ fn superchargers(game: &Path, collection: &[u8], out: &mut Output, language: Opt
     println!("progress {} {steps}", done + 3);
     if let Some(hats) = hats {
         hats.write(out, &counted(done + 3, steps))?;
+    }
+    if let Some(treasures) = treasures {
+        treasures.write(game, out, &counted(done + 3 + hat_count, steps))?;
     }
     Ok(())
 }
@@ -910,10 +916,12 @@ fn swap_force(game: &Path, bytes: &[u8], out: &mut Output, language: Option<&str
     let permanent = data_file(game, SWAP_FORCE_HATS).ok().flatten().unwrap_or_default();
     let permanent = pak::open(&permanent).ok();
     let hats = permanent.as_ref().and_then(|permanent| swap_force_hats::Hats::find(game, permanent, language));
+    let treasures = permanent.as_ref().and_then(|permanent| treasures::Treasures::swap_force(permanent, language));
     // The element symbols and the movement badges come next, a step each,
-    // and then the hats.
+    // and then the hats and the treasures.
     let done = portraits.len() + 2;
-    let steps = done + hats.as_ref().map_or(0, swap_force_hats::Hats::count);
+    let hats_done = done + hats.as_ref().map_or(0, swap_force_hats::Hats::count);
+    let steps = hats_done + treasures.as_ref().map_or(0, treasures::Treasures::count);
     for (done, file) in portraits.iter().enumerate() {
         println!("progress {done} {steps}");
         let picture = match archive.read(file) {
@@ -938,6 +946,9 @@ fn swap_force(game: &Path, bytes: &[u8], out: &mut Output, language: Option<&str
     println!("progress {done} {steps}");
     if let Some(hats) = hats {
         hats.write(out, &counted(done, steps))?;
+    }
+    if let Some(treasures) = treasures {
+        treasures.write(game, out, &counted(hats_done, steps))?;
     }
     Ok(())
 }
