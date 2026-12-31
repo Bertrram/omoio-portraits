@@ -618,7 +618,7 @@ pub mod tests {
     use crate::pak::tests::{build_trap_team, build_wii};
     use std::path::PathBuf;
 
-    const KINDS: [&str; 36] = [
+    const KINDS: [&str; 37] = [
         "OpDefineMacro",
         PARAMETER,
         STACK,
@@ -638,6 +638,7 @@ pub mod tests {
         "tfbActorInfo",
         "tfbPhysicsModel",
         "tfbPhysicsBody",
+        "tfbBodyEntityInfo",
         "igGroup",
         "igTransform",
         "igNodeList",
