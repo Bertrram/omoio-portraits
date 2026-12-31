@@ -201,6 +201,48 @@ Imaginators has for created characters isn't read, as no figure keeps a
 number for it. This was worked out from the games' files, 30 and 31 December
 2026.
 
+### Trinkets and Legendary Treasures
+
+From Trap Team `pictures` writes its trinkets, `trinkets.json`, and its
+Legendary Treasures, `treasures.json`. From Giants it writes the treasures,
+which are parts for the player's ship. The two files have the same shape, and
+the names are in the language asked for, or in English.
+
+```json
+{"version":1,"language":"en","treasures":[
+{"id":999,"name":"A treasure","level":"A level"}
+]}
+```
+
+- `version` is the format's, as for the upgrades.
+- `id` is a trinket's place in the game's own list, from 0. A treasure of Trap
+  Team has the number of its level, 300 to 327, with gaps. The parts of
+  Giants' ship are 0 to 15: engines, mastheads, paint and roofs, four of each.
+- `name` is the game's own.
+- `level` is the level it is found in, by the game's name for it. It is left
+  out when the game doesn't say.
+- `where`, `adds`, `price` and `rank` are there for games that say where a
+  thing is, what it adds and what it costs. Giants and Trap Team don't have
+  them here. What isn't known is left out, never written as 0.
+
+Trap Team has 33 trinkets and 21 treasures, and Giants 16. Each has a picture,
+`trinkets/<id>.png` or `treasures/<id>.png`, 256 pixels square on a clear
+ground. Giants' are the ones its own list of the parts shows. Trap Team's are
+drawn from their models, as the hats are, except two trinkets that get the
+shop's picture on its round ground: Ullysses Uniclops and the Elemental Opal,
+whose colours the models don't have. The stones of the Elemental Radiant and
+the Elemental Diamond take the colour of the wearer's element in the game, and
+are grey here. Batterson's Bubble changes colour and has the first of its five.
+
+The files read are `permanent/global.bld` in both games,
+`outfit/bauble_<id>.bld`, `item/levelcollectablestream_lt_<id>.bld` and two
+of `misc/storeitem_bauble_<id>.arc` in Trap Team, and
+`level/level_hub_2_stage_1.bld` in Giants. A copy without some of them gives
+the rest. A picture that doesn't read is named as skipped, as the hats' are,
+and they aren't counted in `done <written>` either. All of it was worked out
+from the PS3 versions. Trap Team on the Wii U is read the same way, but that
+hasn't been tried with a real copy.
+
 ### Skylanders Imaginators
 
 From Imaginators, a .wua of the Wii U version, it writes every toy its

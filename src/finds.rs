@@ -26,7 +26,7 @@
 //! 2026.
 
 use crate::copy::Copy;
-use crate::hat_pictures::{trap_team_model, write_into, NOTHING_SHOWN};
+use crate::hat_pictures::{shown_in_shop, trap_team_model, write_into, NOTHING_SHOWN};
 use crate::hats::{self, set_texts, words, Bonus};
 use crate::igz::Objects;
 use crate::output::{Output, Shown};
@@ -51,6 +51,11 @@ const TRINKET_FILES: &str = "outfit/bauble_";
 /// The trinket whose script gives it one of five colours each time, Batterson's
 /// Bubble. Its model is grey, so it gets the first of them.
 const COLOURED: u32 = 1;
+/// The trinkets shown with the shop's own picture, on its round ground:
+/// Ullysses Uniclops, whose pink isn't among its model's colours, and the
+/// Elemental Opal, whose stone is grey until someone wears it. The other two
+/// such stones aren't sold, so the game has no picture of them.
+const SHOP_FILES: [(u32, &str); 2] = [(8, "misc/storeitem_bauble_008.arc"), (24, "misc/storeitem_bauble_024.arc")];
 const VALUE: &str = "RHSValueStack";
 const VALUE_COUNT: usize = 0x08;
 const VALUE_KIND: usize = 0x20;
@@ -148,7 +153,14 @@ impl Finds {
         let mut kinds = Vec::new();
         if let Some((language, names)) = named {
             let finds = (0..).zip(&names).filter_map(|(place, name)| Find::named(place, name)).collect();
-            kinds.push(Kind::drawn(TRINKETS, language, finds, numbered(&files, TRINKET_FILES), trinket_model));
+            let mut kind = Kind::drawn(TRINKETS, language, finds, numbered(&files, TRINKET_FILES), trinket_model);
+            for (id, kept) in &mut kind.pictures {
+                let shop = SHOP_FILES.iter().find(|(own, _)| own == id).and_then(|(_, path)| files.get(*path));
+                if let Some(picture) = shop.and_then(|&file| shown_in_shop(&copy.whole(file).ok()?)) {
+                    *kept = Kept::Ready(Ok(picture));
+                }
+            }
+            kinds.push(kind);
         }
         let treasures = numbered(&files, TREASURE_FILES);
         let mut written_in = None;

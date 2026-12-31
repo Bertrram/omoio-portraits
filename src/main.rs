@@ -55,6 +55,9 @@
 //! what each hat does, `hats.json`, and draws a picture of each from its
 //! model, `hats/<number>.png` (see `hats`, `hat_pictures`,
 //! `swap_force_hats` and `imaginators_hats`).
+//! From Giants and Trap Team it writes their Legendary Treasures and Trap
+//! Team's trinkets, `treasures.json` and `trinkets.json`, with a picture of
+//! each, `treasures/<number>.png` and `trinkets/<number>.png` (see `finds`).
 //! Nothing is downloaded: every picture comes from the user's own files.
 //!
 //! A third way is for working out a game that isn't known yet:

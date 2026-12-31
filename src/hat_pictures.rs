@@ -282,8 +282,8 @@ fn drawn(script: &[u8], place: u32) -> Result<Shown, String> {
     draw(&parts).ok_or_else(|| NOTHING_SHOWN.to_string())
 }
 
-/// The picture the shop shows a hat with, from the shop's archive for it.
-fn shown_in_shop(archive: &[u8]) -> Option<Shown> {
+/// The picture the shop shows a hat or a trinket with, from the shop's archive for it.
+pub fn shown_in_shop(archive: &[u8]) -> Option<Shown> {
     let archive = pak::open(archive).ok()?;
     archive.files.iter().find_map(|file| {
         let (rgba, width, height) = super::shown_file(&archive, file).ok()?;
