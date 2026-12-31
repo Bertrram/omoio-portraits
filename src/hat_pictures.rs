@@ -310,8 +310,14 @@ fn model(script: &[u8], place: u32) -> Option<Vec<Part>> {
             }
         }
     }
-    let triangles: usize = model.parts.iter().map(|part| part.triangles.len()).sum();
-    (!model.parts.is_empty() && model.parts.len() <= MOST_PARTS && triangles <= MOST_TRIANGLES).then_some(model.parts)
+    sensible(model.parts)
+}
+
+/// The parts, unless they are none or more than any hat has, as a damaged
+/// file can say.
+pub fn sensible(parts: Vec<Part>) -> Option<Vec<Part>> {
+    let triangles: usize = parts.iter().map(|part| part.triangles.len()).sum();
+    (!parts.is_empty() && parts.len() <= MOST_PARTS && triangles <= MOST_TRIANGLES).then_some(parts)
 }
 
 /// Whether over a quarter of the corners that cover anything are black.

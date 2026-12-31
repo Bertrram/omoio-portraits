@@ -31,7 +31,7 @@
 //! from the program's own table of them.
 
 use crate::copy::Copy;
-use crate::hat_pictures::{write_each, DEEPEST, MOST_PARTS, NOTHING_SHOWN, NOT_READ};
+use crate::hat_pictures::{sensible, write_each, DEEPEST, MOST_PARTS, NOTHING_SHOWN, NOT_READ};
 use crate::hats::{write_list, Bonus};
 use crate::igz::Objects;
 use crate::imaginators_hats::{both, file, full_line, matrix, part, sheen, texture, upright, Matrix, COLOURS, GLEAM, HAT_NAME, IDENTITY, IGZ, POLISH, SHINE, TRACKERS};
@@ -102,6 +102,8 @@ const TRANSFORM_MATRIX: usize = 0x30;
 const MATERIAL_NODE: &str = "igFxMaterialNode";
 const NODE_MATERIAL: usize = 0x24;
 const NODES: usize = 0x20;
+/// More than the tree of any hat has.
+const MOST_NODES: usize = 10_000;
 /// The second is one that can change its shape, drawn as it was made.
 const SHAPES: [&str; 2] = ["igGeometry", "igMorphGeometry"];
 const SHAPE_ATTRIBUTES: usize = 0x24;
@@ -213,7 +215,8 @@ fn written(text: &str) -> Vec<Written> {
         let (tag, mut inside) = tag.split_at(named);
         let mut attributes = HashMap::new();
         // Each `name="value"` up to the tag's end; a value can hold `>`.
-        while let Some((name, after)) = inside.split_once('=').filter(|(name, _)| !name.contains('>')) {
+        while let Some(at) = inside.find(['=', '>']).filter(|&at| inside[at..].starts_with('=')) {
+            let (name, after) = (&inside[..at], &inside[at + 1..]);
             let Some((value, after)) = after.strip_prefix('"').and_then(|value| value.split_once('"')) else { break };
             attributes.insert(name.trim(), unescaped(value));
             inside = after;
@@ -314,12 +317,12 @@ fn model(archives: &[&pak::Pak], hat: &Hat) -> Option<Vec<Part>> {
     let bytes = file(&archives[..1], &format!("{name}{IGZ}"))?;
     let objects = Objects::scripts(&bytes)?;
     let scene = objects.of_kind(SCENE).next()?;
-    let mut model = Model { objects: &objects, archives, textures: HashMap::new(), parts: Vec::new() };
+    let mut model = Model { objects: &objects, archives, textures: HashMap::new(), nodes: 0, parts: Vec::new() };
     model.node(objects.object(scene, SCENE_TOP)?, &IDENTITY, 0)?;
     for part in &mut model.parts {
         part.places.iter_mut().chain(&mut part.normals).for_each(|place| *place = upright(*place));
     }
-    Some(model.parts)
+    sensible(model.parts)
 }
 
 struct Model<'a> {
@@ -327,6 +330,9 @@ struct Model<'a> {
     archives: &'a [&'a pak::Pak<'a>],
     /// Each picture already read, by its name.
     textures: HashMap<String, Option<Rc<Texture>>>,
+    /// How many nodes and shapes were gone through: a damaged tree can lead
+    /// to the same ones over and over.
+    nodes: usize,
     parts: Vec<Part>,
 }
 
@@ -334,7 +340,8 @@ impl Model<'_> {
     /// The parts of the tree from one of its nodes down.
     fn node(&mut self, node: usize, above: &Matrix, depth: usize) -> Option<()> {
         let objects = self.objects;
-        if depth > DEEPEST || self.parts.len() > MOST_PARTS {
+        self.nodes += 1;
+        if depth > DEEPEST || self.nodes > MOST_NODES {
             return None;
         }
         let under = || objects.object(node, NODES).map_or(Some(Vec::new()), |nodes| objects.list(nodes));
@@ -354,7 +361,8 @@ impl Model<'_> {
 
     fn shape(&mut self, shape: usize, above: &Matrix, look: &Look, sways: bool) -> Option<()> {
         let objects = self.objects;
-        objects.kind(shape).filter(|kind| SHAPES.contains(kind))?;
+        self.nodes += 1;
+        objects.kind(shape).filter(|kind| SHAPES.contains(kind) && self.nodes <= MOST_NODES)?;
         for one in objects.list(objects.object(shape, SHAPE_ATTRIBUTES)?)? {
             objects.kind(one).filter(|kind| ATTRIBUTES.contains(kind))?;
             let mut part = part(objects, objects.object(one, ATTRIBUTE_CORNERS)?, objects.object(one, ATTRIBUTE_TRIANGLES)?, Some(above), look.clone())?;
@@ -363,6 +371,9 @@ impl Model<'_> {
                 part.colours.clear();
             }
             self.parts.push(part);
+            if self.parts.len() > MOST_PARTS {
+                return None;
+            }
         }
         Some(())
     }
@@ -530,7 +541,6 @@ mod tests {
         }
     }
 
-
     fn one() -> u32 {
         1f32.to_bits()
     }
@@ -634,6 +644,20 @@ mod tests {
         assert!(parts[1].colours.is_empty());
         assert_eq!(parts[1].look.cover, Cover::Light);
         assert!(model(&[&archive], &wanted("another")).is_none());
+    }
+
+    #[test]
+    fn a_tree_that_leads_to_the_same_nodes_over_and_over_is_given_up() {
+        let mut build = Build::new();
+        let mut node = build.object(GROUP, 0x24, &[]);
+        for _ in 0..DEEPEST - 1 {
+            let under = build.list(LISTED, &[node; 20]);
+            node = build.object(GROUP, 0x24, &[(NODES, under)]);
+        }
+        build.object(SCENE, 0x20, &[(SCENE_TOP, node)]);
+        let own = "<object refname=\"ahat\" type=\"CHat\"><var name=\"_modelName\" value=\"A_Hat.igb\"/></object>";
+        let archive = build_chunked(0x0a, &[("a_hatdata.igx", own.as_bytes()), ("a_hat.igz", &build.finish())]);
+        assert!(model(&[&pak::open(&archive).unwrap()], &wanted("ahat")).is_none());
     }
 
     #[test]

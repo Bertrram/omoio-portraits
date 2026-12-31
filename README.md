@@ -145,13 +145,13 @@ The names are in the language asked for, or in English.
   and whatever the language, and `amount` what the hat adds to it. A hat that
   adds nothing has no bonuses.
 - `more`, of the same shape, is only in SWAP Force's, SuperChargers' and
-  Imaginators' files, for the hats that add to a stat the other games' don't: `health`, or
-  `critical_damage`, how much harder a critical hit is. `bonuses` is left out
-  for a hat that adds only to those, so what another game says it adds isn't
-  taken away.
+  Imaginators' files, for the hats that add to a stat the other games' don't:
+  `health`, or `critical_damage`, how much harder a critical hit is. `bonuses`
+  is left out for a hat that adds only to those, so what another game says it
+  adds isn't taken away.
 
-In Spyro's Adventure, Giants and Trap Team the numbers are the ones the game adds up, from its start-up
-script. For a few hats its shop says something else. The hats are read from
+In Spyro's Adventure, Giants and Trap Team the numbers are the ones the game
+adds up, from its start-up script. For a few hats its shop says something else. The hats are read from
 two files, `permanent/global.bld` and `character/init_setup.bld`, which on
 the Wii is `misc/Init_Setup.bld`. A copy without them, or whose hats don't
 read, gives the pictures and no `hats.json`. Spyro's Adventure on the Wii has

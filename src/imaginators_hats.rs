@@ -12,8 +12,8 @@
 //! characters is another kind of tracker, without such a number, and isn't
 //! read.
 //!
-//! The numbers are the older games': 220 of the 246 this game shares with
-//! Trap Team have the same name in both to the letter, and the others are
+//! The numbers are the older games': 220 of the 246 Imaginators shares
+//! with Trap Team have the same name in both to the letter, and the others are
 //! the same hats in other words. SuperChargers has the same 266 hats by the
 //! same numbers.
 //!
@@ -41,13 +41,15 @@
 //! SuperChargers has a flat picture of each hat too, 96 pixels square, in
 //! `archives/CollectibleTrackerIcons.pak`: a tracker names a material there,
 //! and that the picture. All 265 hats drawn from their models are the ones
-//! in those pictures (checked by eye).
+//! in those pictures (checked by eye), but for some colours: the Runic
+//! Headband's runes and the Hedgehog Hat's brim are white here, as their
+//! materials set no tint.
 //!
 //! All of this was worked out from the games' files, 30 and 31 December
 //! 2026.
 
 use crate::copy::Copy;
-use crate::hat_pictures::{centred, write_each, NOTHING_SHOWN, NOT_READ};
+use crate::hat_pictures::{centred, sensible, write_each, MOST_PARTS, NOTHING_SHOWN, NOT_READ};
 use crate::hats::{line, write_list, Bonus};
 use crate::igz::{self, Objects};
 use crate::output::{Output, Shown};
@@ -67,6 +69,7 @@ const TRACKER_ATTRIBUTES: usize = 0x08;
 const TRACKER_NUMBER: usize = 0x0c;
 const ATTRIBUTE: usize = 0x08;
 const AMOUNT: usize = 0x0c;
+
 /// What differs between the two games.
 pub struct Layout {
     /// Where a tracker has its hat, with what it adds and its number after.
@@ -77,7 +80,7 @@ pub struct Layout {
     /// The four stats the older games have too, by their numbers here and
     /// the names `hats.json` has for them, in the order the games show them.
     stats: [(u32, &'static str); 4],
-    /// And those only these games' hats add to: health, and how much harder
+    /// And those the older games' hats don't add to: health, and how much harder
     /// a critical hit is.
     more_stats: [(u32, &'static str); 2],
 }
@@ -350,12 +353,15 @@ fn model(archives: &[&pak::Pak], hat: &str) -> Option<Vec<Part>> {
                 part.colours.clear();
             }
             parts.push(part);
+            if parts.len() > MOST_PARTS {
+                return None;
+            }
         }
     }
     for part in &mut parts {
         part.places.iter_mut().chain(&mut part.normals).for_each(|place| *place = upright(*place));
     }
-    Some(parts)
+    sensible(parts)
 }
 
 /// From up, front and side, as the game has them.
@@ -458,7 +464,8 @@ pub fn part(objects: &Objects, corners: usize, triangles: usize, transform: Opti
     let plain = at(PLAIN_PLACE);
     let places = each(plain.or_else(|| at(PLACE))?).map(|at| {
         if plain.is_some() {
-            return Some([f32::from_bits(word(at)?), f32::from_bits(word(at + 4)?), f32::from_bits(word(at + 8)?)]);
+            let place = [word(at)?, word(at + 4)?, word(at + 8)?].map(f32::from_bits);
+            return place.iter().all(|number| number.is_finite()).then_some(place);
         }
         let [x, y, z, whole] = [half(at)?, half(at + 2)?, half(at + 4)?, half(at + 6)?].map(|number| f32::from(number as i16));
         (whole != 0.0).then(|| [x / whole, y / whole, z / whole])
