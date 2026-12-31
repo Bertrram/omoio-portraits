@@ -208,26 +208,27 @@ number for it. This was worked out from the games' files, 30 and 31 December
 
 From Trap Team `pictures` writes its 33 trinkets, `trinkets.json`, and from
 Giants, SWAP Force, Trap Team and SuperChargers the Legendary Treasures,
-`treasures.json`: 16, 48, 21 and 60. In Giants they are the parts for the
-ship. The names are in the language asked for, or in English.
+`treasures.json`: 16, 48, 21 and 60. In Giants they are parts for the
+player's ship. The two files have the same shape, and the names are in the
+language asked for, or in English.
 
 ```json
-{"version":1,"language":"en","trinkets":[{"id":0,"name":"A trinket"}]}
 {"version":1,"language":"en","treasures":[
-{"id":314,"name":"A treasure","level":"A level"},
+{"id":999,"name":"A treasure","level":"A level"},
 {"id":4294967295,"name":"Another","where":"The game's own sentence","adds":[{"stat":"luck","amount":15}],"price":900,"rank":37}
 ]}
 ```
 
 - `version` is the format's, as for the upgrades.
-- `id` is a trinket's place in the game's list, from 0, which a figure keeps
-  one more than. A treasure's is the number of its level in Trap Team, 300 to
-  327, and the part's place from 0 in Giants. SWAP Force and SuperChargers
-  don't number them, so theirs is the 32-bit FNV-1a hash of the name the
-  game's list has for them, in small letters. It is the same in every
-  language.
-- `level` is the level it is in, by the game's own name, in Trap Team and
-  Giants.
+- `id` is a trinket's place in the game's own list, from 0. A treasure of Trap
+  Team has the number of its level, 300 to 327, with gaps. The parts of
+  Giants' ship are 0 to 15: engines, mastheads, paint and roofs, four of each.
+  SWAP Force and SuperChargers don't number theirs, so the `id` is the 32-bit
+  FNV-1a hash of the name the game's list has for it, in small letters. It is
+  the same in every language.
+- `name` is the game's own.
+- `level`, in Giants and Trap Team, is the level it is found in, by the game's
+  name for it.
 - `where` is SWAP Force's own sentence on where it is found.
 - `adds` is what SWAP Force's treasures add while they are on show, in the
   hats' stats and these: `luck`, `gold`, `experience`, `pickup_range`, `food`,
@@ -237,21 +238,33 @@ ship. The names are in the language asked for, or in English.
   the 17 SWAP Force's shop sells. The game has a price for things that lie in
   a level too, which nobody pays, so it isn't written.
 
-All but `id` and `name` are left out when the game doesn't say, or when they
-don't read.
+All but `id` and `name` are left out when the game doesn't say or they don't
+read, never written as 0.
 
-Each has a picture, `trinkets/<id>.png` or `treasures/<id>.png`, square and on
-a clear ground. Trap Team's and Giants' are drawn from the models as the hats
-are, 256 pixels wide. SWAP Force and SuperChargers have flat pictures, which
-are written at the size the game keeps them, 160 and 120 pixels, one of them
-356. One that doesn't read is named as `skipped treasures/<id> <why>`, and has
-its line in the list all the same. Like the hats' pictures they aren't counted
-in `done <written>`.
+Each has a picture, `trinkets/<id>.png` or `treasures/<id>.png`, square on a
+clear ground. Giants' are the ones its own list of the parts shows. Trap Team's
+are drawn from their models, as the hats are, except two trinkets that get the
+shop's picture on its round ground: Ullysses Uniclops and the Elemental Opal,
+whose colours the models don't have. The stones of the Elemental Radiant and
+the Elemental Diamond take the colour of the wearer's element in the game, and
+are grey here. Batterson's Bubble changes colour and has the first of its five.
+SWAP Force and SuperChargers have flat pictures, written at the size the game
+keeps them: 160 and 120 pixels, and one of 356.
 
-This was worked out from Trap Team and Giants on the PS3 and SWAP Force and
-SuperChargers on the Wii U, 30 and 31 December 2026. The same games on the
-other console haven't been tried. What a player has found is in the save, which
-this program doesn't read.
+The files read are `permanent/global.bld` in Giants and Trap Team,
+`outfit/bauble_<id>.bld`, `item/levelcollectablestream_lt_<id>.bld` and two
+of `misc/storeitem_bauble_<id>.arc` in Trap Team, and
+`level/level_hub_2_stage_1.bld` in Giants. SWAP Force's and SuperChargers' lists
+are in `archives/permanent.pak` and the files beside it for each language, and
+their pictures in `archives/CollectibleIcons.pak` and
+`archives/CollectibleTrackerIcons.pak`. A copy without some of them gives the
+rest. A picture that doesn't read is named as skipped, as the hats' are, and
+they aren't counted in `done <written>` either.
+
+It was worked out from Giants and Trap Team on the PS3 and SWAP Force and
+SuperChargers on the Wii U. Trap Team on the Wii U and the other two on the PS3
+are read the same way, but that hasn't been tried with a real copy. What a
+player has found is in the save, which this program doesn't read.
 
 ### Skylanders Imaginators
 
